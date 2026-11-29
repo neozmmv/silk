@@ -42,6 +42,12 @@ func (k Key) GoString() string {
 	return "Key(Redacted)"
 }
 
+// Sign signs a byte array with the private key.
+func (k Key) Sign(msg []byte) []byte {
+	sig := ed25519.Sign(k.secret, msg)
+	return sig
+}
+
 // -----------------------------
 // PUBLIC KEY FUNCTIONS
 
@@ -53,6 +59,12 @@ func (p PublicKey) Encoded() string {
 
 func (p PublicKey) String() string {
 	return p.Encoded()
+}
+
+// Verify reports whether sig is a valid signature of msg made by this key.
+func (p PublicKey) Verify(msg []byte, sig []byte) bool {
+	verified := ed25519.Verify(p[:], msg, sig)
+	return verified
 }
 
 // ParsePublicKey receives the base32 encoded key and returns the PublicKey

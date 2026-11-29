@@ -1,6 +1,7 @@
 package key
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -65,4 +66,21 @@ func TestParsePublicKeyInvalid(t *testing.T) {
 			t.Errorf("%s: expected an error, got nil", name)
 		}
 	}
+}
+
+func TestSignVerify(t *testing.T) {
+	msg := "sign message test..."
+	sk, err := Generate()
+	if err != nil {
+		t.Fatal("error generating key")
+	}
+	pk := sk.Public()
+	signature := sk.Sign([]byte(msg))
+	ok := pk.Verify([]byte(msg), signature)
+	if !ok {
+		t.Fatal("signature verification failed")
+	}
+
+	fmt.Printf("SIGNATURE: %v\n", signature)
+	fmt.Printf("VERIFIED : %v\n", ok)
 }
