@@ -63,6 +63,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.register(pk, ws)
 	defer s.unregister(pk, ws)
 
+	// Confirm only after registering, so the peer is reachable from the
+	// moment it learns it's authenticated.
+	if err := writeFrame(r.Context(), ws, proto.ServerAuthOK{}); err != nil {
+		log.Printf("send auth ok to %v: %v", pk, err)
+		return
+	}
+
 	err = s.serve(r.Context(), pk, ws)
 	log.Printf("peer %v disconnected: %v", pk, err)
 }
@@ -117,15 +124,6 @@ func (s *Server) handshake(ctx context.Context, conn *websocket.Conn) (key.Publi
 	verified := auth.Key.Verify(proto.AuthMessage(nonce), auth.Signature[:])
 	if !verified {
 		return key.PublicKey{}, ErrBadSignature
-	}
-
-	authOk, err := proto.Encode(proto.ServerAuthOK{})
-	if err != nil {
-		return key.PublicKey{}, fmt.Errorf("auth failed: %w", err)
-	}
-
-	if err := conn.Write(ctx, websocket.MessageBinary, authOk); err != nil {
-		return key.PublicKey{}, fmt.Errorf("send auth ok: %w", err)
 	}
 
 	return auth.Key, nil
