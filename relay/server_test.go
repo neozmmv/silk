@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -83,6 +84,20 @@ func TestHandshakeOK(t *testing.T) {
 	if _, ok := frame.(proto.ServerAuthOK); !ok {
 		t.Fatalf("expected ServerAuthOK, got %v", frame.Type())
 	}
+
+	// ping test
+	ping := proto.Ping{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
+	writeTestFrame(t, ctx, conn, ping)
+
+	frame = readTestFrame(t, ctx, conn)
+	if frame.Type() != proto.TypePong {
+		// not pong
+		t.Fatalf("type: expected pong, got: %v", frame.Type())
+	}
+	if frame.(proto.Pong).Data != ping.Data {
+		t.Fatalf("different response data: %v", ping.Data)
+	}
+	fmt.Printf("frame content: %v\n", frame.(proto.Pong).Data)
 }
 
 func TestBadHandshake(t *testing.T) {
