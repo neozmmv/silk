@@ -1,8 +1,8 @@
 package relay
 
 import (
+	"bytes"
 	"context"
-	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -12,6 +12,28 @@ import (
 	"github.com/neozmmv/silk/internal/proto"
 	"github.com/neozmmv/silk/key"
 )
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+// testContext returns a context that is cancelled after a few seconds, so a
+// broken test fails instead of hanging forever.
+func testContext(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// startRelay runs a relay on a random local port and returns its URL.
+// The server is shut down when the test ends.
+func startRelay(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(NewServer())
+	t.Cleanup(srv.Close)
+	return srv.URL
+}
 
 // readTestFrame reads one message from the connection and decodes it.
 func readTestFrame(t *testing.T, ctx context.Context, conn *websocket.Conn) proto.Frame {
@@ -39,112 +61,254 @@ func writeTestFrame(t *testing.T, ctx context.Context, conn *websocket.Conn, f p
 	}
 }
 
-func TestHandshakeOK(t *testing.T) {
-	// A test should never hang forever either.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// Start the relay on a random local port.
-	srv := httptest.NewServer(NewServer())
-	defer srv.Close()
-
-	// Connect as a client.
-	conn, _, err := websocket.Dial(ctx, srv.URL, nil)
+// dial opens a WebSocket to the relay without doing the handshake.
+// The connection is closed when the test ends.
+func dial(t *testing.T, ctx context.Context, url string) *websocket.Conn {
+	t.Helper()
+	conn, _, err := websocket.Dial(ctx, url, nil)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("dial: %v", err)
 	}
-	defer conn.CloseNow()
+	// t.Cleanup instead of defer: a defer here would close the connection
+	// as soon as this helper returns, but the test still needs it.
+	t.Cleanup(func() { conn.CloseNow() })
+	return conn
+}
 
-	// The client's identity.
+// generateKey creates a new identity or fails the test.
+func generateKey(t *testing.T) key.Key {
+	t.Helper()
 	k, err := key.Generate()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("generate key: %v", err)
 	}
+	return k
+}
 
-	// this is the server challenge
+// readChallenge reads the first frame from the relay and checks that it is
+// a ServerChallenge.
+func readChallenge(t *testing.T, ctx context.Context, conn *websocket.Conn) proto.ServerChallenge {
+	t.Helper()
 	frame := readTestFrame(t, ctx, conn)
 	challenge, ok := frame.(proto.ServerChallenge)
 	if !ok {
 		t.Fatalf("expected ServerChallenge, got %v", frame.Type())
 	}
+	return challenge
+}
 
-	// gets the signed nonce
-	signed := k.Sign(proto.AuthMessage(challenge.Nonce))
+// connectPeer dials the relay and completes the handshake, returning the
+// authenticated connection and the identity it used.
+func connectPeer(t *testing.T, ctx context.Context, url string) (*websocket.Conn, key.Key) {
+	t.Helper()
+	conn := dial(t, ctx, url)
+	k := generateKey(t)
 
-	// builds a ClientAuth frame with the signed nonce
-
-	auth := proto.ClientAuth{
+	// Sign the challenge the same way a real client would.
+	challenge := readChallenge(t, ctx, conn)
+	sig := k.Sign(proto.AuthMessage(challenge.Nonce))
+	writeTestFrame(t, ctx, conn, proto.ClientAuth{
 		Key:       k.Public(),
-		Signature: [64]byte(signed),
-	}
+		Signature: [64]byte(sig),
+	})
 
-	writeTestFrame(t, ctx, conn, auth)
-
-	frame = readTestFrame(t, ctx, conn)
+	frame := readTestFrame(t, ctx, conn)
 	if _, ok := frame.(proto.ServerAuthOK); !ok {
 		t.Fatalf("expected ServerAuthOK, got %v", frame.Type())
 	}
+	return conn, k
+}
 
-	// ping test
+// pingPong sends a Ping and checks that a Pong with the same data comes back.
+//
+// Besides testing ping itself, a successful round trip proves the relay has
+// entered its serve loop for this peer, which only happens after the peer
+// was registered. Tests use it to wait until a peer is reachable.
+func pingPong(t *testing.T, ctx context.Context, conn *websocket.Conn) {
+	t.Helper()
 	ping := proto.Ping{Data: [8]byte{1, 2, 3, 4, 5, 6, 7, 8}}
 	writeTestFrame(t, ctx, conn, ping)
 
-	frame = readTestFrame(t, ctx, conn)
-	if frame.Type() != proto.TypePong {
-		// not pong
-		t.Fatalf("type: expected pong, got: %v", frame.Type())
+	frame := readTestFrame(t, ctx, conn)
+	pong, ok := frame.(proto.Pong)
+	if !ok {
+		t.Fatalf("expected Pong, got %v", frame.Type())
 	}
-	if frame.(proto.Pong).Data != ping.Data {
-		t.Fatalf("different response data: %v", ping.Data)
+	if pong.Data != ping.Data {
+		t.Fatalf("pong data: got %v, want %v", pong.Data, ping.Data)
 	}
-	fmt.Printf("frame content: %v\n", frame.(proto.Pong).Data)
 }
 
-func TestBadHandshake(t *testing.T) {
-	// A test should never hang forever either.
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+// ---------------------------------------------------------------------------
+// Handshake
+// ---------------------------------------------------------------------------
 
-	// Start the relay on a random local port.
-	srv := httptest.NewServer(NewServer())
-	defer srv.Close()
+func TestHandshakeOK(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
 
-	// Connect as a client.
-	conn, _, err := websocket.Dial(ctx, srv.URL, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.CloseNow()
+	// connectPeer already fails the test if the handshake doesn't succeed.
+	conn, _ := connectPeer(t, ctx, url)
 
-	// The client's identity.
-	k, err := key.Generate()
-	if err != nil {
-		t.Fatal(err)
-	}
+	// The connection must stay open after auth and answer pings.
+	pingPong(t, ctx, conn)
+}
 
-	// this is the server challenge
-	frame := readTestFrame(t, ctx, conn)
-	challenge, ok := frame.(proto.ServerChallenge)
-	if !ok {
-		t.Fatalf("expected ServerChallenge, got %v", frame.Type())
-	}
+func TestHandshakeBadSignature(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
 
-	// signs badly
-	signed := k.Sign(challenge.Nonce[:])
+	conn := dial(t, ctx, url)
+	k := generateKey(t)
+	challenge := readChallenge(t, ctx, conn)
 
-	auth := proto.ClientAuth{
+	// Sign the raw nonce instead of proto.AuthMessage(nonce): the signature
+	// is valid ed25519, but over the wrong bytes.
+	sig := k.Sign(challenge.Nonce[:])
+	writeTestFrame(t, ctx, conn, proto.ClientAuth{
 		Key:       k.Public(),
-		Signature: [64]byte(signed),
-	}
+		Signature: [64]byte(sig),
+	})
 
-	writeTestFrame(t, ctx, conn, auth)
-
-	_, _, err = conn.Read(ctx)
+	// Instead of ServerAuthOK, the relay must close the connection.
+	_, _, err := conn.Read(ctx)
 	if err == nil {
-		t.Fatal("expected the server to close the connection, got a message")
+		t.Fatal("expected the relay to close the connection, got a message")
 	}
-
 	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
 		t.Fatalf("expected StatusPolicyViolation, got %v", err)
 	}
+}
+
+func TestHandshakeWrongFrame(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
+
+	conn := dial(t, ctx, url)
+	readChallenge(t, ctx, conn)
+
+	// Answer the challenge with a Ping instead of ClientAuth.
+	writeTestFrame(t, ctx, conn, proto.Ping{})
+
+	_, _, err := conn.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusPolicyViolation {
+		t.Fatalf("expected StatusPolicyViolation, got %v", err)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Forwarding
+// ---------------------------------------------------------------------------
+
+func TestForward(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
+
+	connA, keyA := connectPeer(t, ctx, url)
+	connB, keyB := connectPeer(t, ctx, url)
+
+	// Make sure B is registered before A sends anything (see pingPong).
+	pingPong(t, ctx, connB)
+
+	payload := []byte("hello from A")
+	writeTestFrame(t, ctx, connA, proto.SendPacket{
+		Dst:     keyB.Public(),
+		Payload: payload,
+	})
+
+	frame := readTestFrame(t, ctx, connB)
+	recv, ok := frame.(proto.RecvPacket)
+	if !ok {
+		t.Fatalf("expected RecvPacket, got %v", frame.Type())
+	}
+	// The relay must stamp the sender's authenticated key as the source.
+	if recv.Src != keyA.Public() {
+		t.Fatalf("src: got %v, want %v", recv.Src, keyA.Public())
+	}
+	// == doesn't work on slices; bytes.Equal compares the contents.
+	if !bytes.Equal(recv.Payload, payload) {
+		t.Fatalf("payload: got %q, want %q", recv.Payload, payload)
+	}
+}
+
+func TestForwardBothWays(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
+
+	connA, keyA := connectPeer(t, ctx, url)
+	connB, keyB := connectPeer(t, ctx, url)
+	pingPong(t, ctx, connA)
+	pingPong(t, ctx, connB)
+
+	// A -> B
+	writeTestFrame(t, ctx, connA, proto.SendPacket{Dst: keyB.Public(), Payload: []byte("ping")})
+	if recv, ok := readTestFrame(t, ctx, connB).(proto.RecvPacket); !ok || string(recv.Payload) != "ping" {
+		t.Fatalf("B did not receive A's packet: %+v", recv)
+	}
+
+	// B answers A, using the source it was given.
+	writeTestFrame(t, ctx, connB, proto.SendPacket{Dst: keyA.Public(), Payload: []byte("pong")})
+	recv, ok := readTestFrame(t, ctx, connA).(proto.RecvPacket)
+	if !ok || string(recv.Payload) != "pong" || recv.Src != keyB.Public() {
+		t.Fatalf("A did not receive B's reply: %+v", recv)
+	}
+}
+
+func TestPeerGone(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
+
+	connA, _ := connectPeer(t, ctx, url)
+
+	// A key that never connected to this relay.
+	nobody := generateKey(t).Public()
+
+	writeTestFrame(t, ctx, connA, proto.SendPacket{
+		Dst:     nobody,
+		Payload: []byte("anyone there?"),
+	})
+
+	frame := readTestFrame(t, ctx, connA)
+	gone, ok := frame.(proto.PeerGone)
+	if !ok {
+		t.Fatalf("expected PeerGone, got %v", frame.Type())
+	}
+	if gone.Key != nobody {
+		t.Fatalf("PeerGone key: got %v, want %v", gone.Key, nobody)
+	}
+}
+
+func TestPeerGoneAfterDisconnect(t *testing.T) {
+	ctx := testContext(t)
+	url := startRelay(t)
+
+	connA, _ := connectPeer(t, ctx, url)
+	connB, keyB := connectPeer(t, ctx, url)
+	pingPong(t, ctx, connB)
+
+	// B leaves.
+	connB.Close(websocket.StatusNormalClosure, "bye")
+
+	// The relay notices B's disconnect asynchronously, in B's own goroutine,
+	// so A retries for a short while until it starts getting PeerGone.
+	//
+	// While B is still registered, the relay tries to deliver and A gets no
+	// answer at all, so reading would block. To avoid that, every attempt is
+	// followed by a Ping: the relay handles A's frames in order, so A gets
+	// either "PeerGone, then Pong" (B is gone) or just "Pong" (not yet).
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		writeTestFrame(t, ctx, connA, proto.SendPacket{Dst: keyB.Public(), Payload: []byte("still there?")})
+		writeTestFrame(t, ctx, connA, proto.Ping{})
+
+		switch frame := readTestFrame(t, ctx, connA).(type) {
+		case proto.PeerGone:
+			return // B was unregistered, as expected
+		case proto.Pong:
+			time.Sleep(20 * time.Millisecond) // not yet, try again
+		default:
+			t.Fatalf("unexpected frame %v", frame.Type())
+		}
+	}
+	t.Fatal("relay kept B registered after it disconnected")
 }

@@ -144,12 +144,40 @@ func (s *Server) serve(ctx context.Context, pk key.PublicKey, conn *websocket.Co
 		switch f := frame.(type) {
 		case proto.Ping:
 			pong := proto.Pong{Data: f.Data}
-			writeFrame(ctx, conn, pong)
+			if err := writeFrame(ctx, conn, pong); err != nil {
+				return fmt.Errorf("pong: %w", err)
+			}
+
+		case proto.SendPacket:
+			dst, ok := s.lookup(f.Dst)
+			// if cannot find the peer
+			if !ok {
+				// peer gone
+				gone := proto.PeerGone{Key: f.Dst}
+				if err := writeFrame(ctx, conn, gone); err != nil {
+					// we are gone
+					return fmt.Errorf("we are gone: %w", err)
+				}
+				continue
+			}
+			out := proto.RecvPacket{Src: pk, Payload: f.Payload}
+			if err := writeFrame(ctx, dst, out); err != nil {
+				log.Printf("deliver to %v: %v", f.Dst, err)
+			}
 
 		default:
 			return fmt.Errorf("unexpected frame from peer: %v", frame.Type())
 		}
 	}
+}
+
+// lookup returns the *websocket.Conn for a given public key
+func (s *Server) lookup(pk key.PublicKey) (*websocket.Conn, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	conn, ok := s.peers[pk]
+	return conn, ok
 }
 
 func readFrame(ctx context.Context, conn *websocket.Conn) (proto.Frame, error) {
