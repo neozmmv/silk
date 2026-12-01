@@ -124,3 +124,29 @@ func (s *Server) handshake(ctx context.Context, conn *websocket.Conn) (key.Publi
 
 	return auth.Key, nil
 }
+
+func readFrame(ctx context.Context, conn *websocket.Conn) (proto.Frame, error) {
+	typ, msg, err := conn.Read(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read frame: %w", err)
+	}
+	if typ != websocket.MessageBinary {
+		return nil, fmt.Errorf("expected MessageBinary, got : %v", typ)
+	}
+	decoded, err := proto.Decode(msg)
+	if err != nil {
+		return nil, fmt.Errorf("decoded frame: %w", err)
+	}
+	return decoded, nil
+}
+
+func writeFrame(ctx context.Context, conn *websocket.Conn, f proto.Frame) error {
+	encoded, err := proto.Encode(f)
+	if err != nil {
+		return fmt.Errorf("encoding: %w", err)
+	}
+	if err := conn.Write(ctx, websocket.MessageBinary, encoded); err != nil {
+		return fmt.Errorf("write: %w", err)
+	}
+	return nil
+}
