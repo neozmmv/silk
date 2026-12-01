@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -17,10 +18,28 @@ import (
 var ErrBadSignature = errors.New("relay: invalid signature")
 
 type Server struct {
+	mu    sync.Mutex
+	peers map[key.PublicKey]*websocket.Conn
 }
 
 func NewServer() *Server {
-	return &Server{}
+	return &Server{
+		peers: make(map[key.PublicKey]*websocket.Conn),
+	}
+}
+
+func (s *Server) register(pk key.PublicKey, conn *websocket.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.peers[pk] = conn
+}
+
+func (s *Server) unregister(pk key.PublicKey, conn *websocket.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.peers[pk] == conn {
+		delete(s.peers, pk)
+	}
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +56,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("peer %v connected", pk)
+
+	s.register(pk, ws)
+	defer s.unregister(pk, ws)
 }
 
 // handshake sends the server challenge and authenticate the peer based on their provided key
