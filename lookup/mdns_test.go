@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/neozmmv/silk/internal/netaddr"
 	"github.com/neozmmv/silk/key"
 )
 
@@ -73,7 +74,7 @@ func FuzzMDNS(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(query)
-	f.Add(mdnsAnswer(query, published, localAddrs))
+	f.Add(mdnsAnswer(query, published, netaddr.Local))
 	f.Fuzz(func(t *testing.T, b []byte) { // must not panic
 		mdnsAnswer(b, published, func() []netip.Addr { return nil })
 		parseMDNSAnswer(b, 1, k.Public())

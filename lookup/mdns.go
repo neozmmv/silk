@@ -14,6 +14,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"golang.org/x/net/ipv4"
 
+	"github.com/neozmmv/silk/internal/netaddr"
 	"github.com/neozmmv/silk/key"
 )
 
@@ -130,7 +131,7 @@ func (m *mdnsLookup) answerLoop(conn *net.UDPConn) {
 			continue
 		}
 		m.mu.Lock()
-		answer := mdnsAnswer(buf[:n], m.published, localAddrs)
+		answer := mdnsAnswer(buf[:n], m.published, netaddr.Local)
 		m.mu.Unlock()
 		if answer != nil {
 			conn.WriteToUDPAddrPort(answer, from)
@@ -201,53 +202,10 @@ func expandAddrs(addrs []netip.AddrPort, local func() []netip.Addr) []netip.Addr
 	return out[:min(len(out), mdnsMaxAddrs)]
 }
 
-// localAddrs returns this machine's addresses that others could reach, IPv4
-// first, since the question arrived over IPv4.
-func localAddrs() []netip.Addr {
-	var v4, v6 []netip.Addr
-	for _, ifi := range upInterfaces() {
-		addrs, err := ifi.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			prefix, err := netip.ParsePrefix(a.String())
-			if err != nil {
-				continue
-			}
-			ip := prefix.Addr().Unmap()
-			switch {
-			case ip.IsLoopback() || ip.Is6() && ip.IsLinkLocalUnicast():
-				// Loopback is another machine for whoever asks, and IPv6
-				// link-local addresses need a zone only they would know.
-			case ip.Is4():
-				v4 = append(v4, ip)
-			default:
-				v6 = append(v6, ip)
-			}
-		}
-	}
-	return append(v4, v6...)
-}
-
-func upInterfaces() []net.Interface {
-	all, err := net.Interfaces()
-	if err != nil {
-		return nil
-	}
-	var up []net.Interface
-	for _, ifi := range all {
-		if ifi.Flags&net.FlagUp != 0 {
-			up = append(up, ifi)
-		}
-	}
-	return up
-}
-
 // multicastInterfaces returns the interfaces that mDNS can use.
 func multicastInterfaces() []net.Interface {
 	var usable []net.Interface
-	for _, ifi := range upInterfaces() {
+	for _, ifi := range netaddr.UpInterfaces() {
 		if ifi.Flags&net.FlagMulticast == 0 {
 			continue
 		}
