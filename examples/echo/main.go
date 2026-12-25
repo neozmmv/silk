@@ -4,8 +4,9 @@
 //	go run ./examples/echo listen https://relay.example.com
 //	go run ./examples/echo dial <key> "hello"
 //
-// Without a relay, the listener can only be reached from the local network.
-// With one, it can be reached from anywhere, some seconds after it starts.
+// Without a relay, the listener uses silk's public ones, which are only meant
+// for development. It can be reached from anywhere some seconds after it
+// starts, or immediately from the local network.
 // The listener keeps its identity in echo.key, so its key stays the same.
 package main
 

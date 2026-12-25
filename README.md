@@ -30,10 +30,10 @@ Presets choose how peers are found, and go before other options:
 
 | Preset | Local network (mDNS) | DHT | pkarr servers | Relay |
 |---|---|---|---|---|
-| `Default()`, used if none is given | yes | yes | yes | add `WithRelay` to be reachable from anywhere |
+| `Default()`, used if none is given | yes | yes | yes | public ones for development, see below |
 | `LAN()` | yes | | | |
 | `DHTOnly()` | | yes | | add `WithRelay` to listen |
-| `RelayOnly(url)` | | | | `url`, which both peers must use |
+| `RelayOnly(urls...)` | | | | the given ones, at least one in common |
 | `Minimal()` | | | | add `WithRelay`, `WithLookup` |
 
 ```go
@@ -42,12 +42,35 @@ ep, err := silk.Bind(ctx, silk.Minimal(),
     silk.WithRelay("https://relay.example.com"))
 ```
 
-A listener with a relay publishes the relay's URL, signed with its key, to the
-DHT and pkarr servers. Anyone who knows the key can look it up. IP addresses
+A listener publishes the URLs of its relays, signed with its key, to the DHT
+and pkarr servers. Anyone who knows the key can look it up. IP addresses
 are only told to those on the local network who ask for that exact key.
 `RelayOnly` publishes nothing.
 
 `conn.Direct()` tells whether a connection avoids the relay.
+
+### Relays
+
+Peers that can't connect directly need a relay, which forwards their encrypted
+traffic. Only listeners choose relays: dialers use the ones the peer published.
+
+**The default relays are for testing and development only.** If a listener
+doesn't choose its own, `Default()` uses the public relays in
+`silk.DefaultRelays`, currently `https://silk1.neozmmv.dev`. They have limits,
+come with no guarantee of speed or availability, and may change or stop at any
+time. Like any relay, they can see peers' IP addresses, who talks to whom and
+how much, but not what is sent.
+
+**For real use, [run your own](#running-a-relay)** and set it on the listener:
+
+```go
+ln, err := silk.Listen("myapp/1", silk.WithKey(k),
+    silk.WithRelay("https://relay1.example.com", "https://relay2.example.com"))
+```
+
+The listener stays connected to all of them, up to four, and can be reached
+while any of them works. Connections going through a relay that fails are lost
+if it doesn't come back within a minute, and have to be dialed again.
 
 [examples/echo](examples/echo/main.go) is a complete program.
 
@@ -89,6 +112,9 @@ longer than that.
 
 If your proxy runs in Docker, `127.0.0.1` is the proxy's own container. Put
 both containers on the same Docker network and use `http://relay:8080`.
+
+Relays are open: any silk peer that knows the URL can use yours. Limit what
+that can cost you in `deploy/.env`.
 
 Then check it from the repository root, on any machine:
 
