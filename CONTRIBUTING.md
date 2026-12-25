@@ -9,12 +9,13 @@ go test -race ./...
 
 ## Docs
 
-The website is in `docs/`, made with [VitePress](https://vitepress.dev):
+The website is in `docs/`, made with [VitePress](https://vitepress.dev) and
+[Bun](https://bun.sh):
 
 ```sh
 cd docs
-npm ci
-npm run dev
+bun install
+bun run dev
 ```
 
 Its Go code comes from `examples/` and `docs/snippets/`, so CI compiles all of it.
