@@ -4,7 +4,7 @@ on:
   push:
     branches: [master]
   pull_request:
-  workflow_call: # the release runs the same checks
+  workflow_call: # releases run the same checks
 
 permissions:
   contents: read

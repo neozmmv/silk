@@ -162,10 +162,22 @@ change its name and the version on its root page.
 
 ## Releasing
 
-The library and the relay image are released together, with the same version.
-In the Actions tab, run **Release** on `master` with a version like `v0.1.0`. It
-runs all checks, publishes the image to `ghcr.io/neozmmv/silk-relay`, and then
-creates the tag that publishes the library.
+The library and the relay image are released separately, each with its own
+version.
+
+**Library:** push a version tag from `master`, once CI has passed there:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The tag publishes the library, so a version can't be changed afterwards. A
+workflow then runs the checks and creates the GitHub release.
+
+**Relay image:** in the Actions tab, run **Publish relay image** with a version
+like `v0.1.0`. It runs the checks and publishes the current `master` to
+`ghcr.io/neozmmv/silk-relay`.
 
 ## License
 
