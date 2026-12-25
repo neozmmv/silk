@@ -1,0 +1,64 @@
+# Security and privacy
+
+## What silk protects
+
+- **Content.** Data is encrypted between the two peers with TLS 1.3. Relays and
+  networks in between can't read or change it.
+- **Identity.** Both sides prove that they own their key. A wrong record, a
+  malicious relay or a fake server can keep you from connecting, but can't
+  impersonate the peer you dialed.
+
+## What it leaves to you
+
+- **Who may connect.** Anyone who knows a listener's key can dial it. Knowing a key
+  is not a permission: [check `RemoteKey`](./guides#accept-only-known-peers).
+- **Sharing keys.** silk can't tell whether a key belongs to the person you think.
+  Exchange keys in a way you trust.
+- **Protecting the key file.** It isn't encrypted. There is no way to revoke a key:
+  if one leaks, create a new one and tell your peers.
+
+silk is young and has not been audited by independent security experts.
+
+## Who can see what
+
+| Who | What they can see |
+|---|---|
+| **The peer** | Your public key. With a direct connection or hole punching, your IP addresses. |
+| **A relay** | IP addresses, who talks to whom, when and how much. Also the protocol name, such as `myapp/1`. Never the content. |
+| **DHT nodes and pkarr servers** | A listener's key, its relays, and the IP address it publishes from. Also the IP address of whoever looks up a key. |
+| **STUN servers** | Your IP address, but not who you want to talk to. By default they belong to Cloudflare and Google. |
+| **The local network** | With mDNS, which key you are looking for. A listener's IP address, for those who ask for its exact key. |
+
+A dialer shows its real key only to relays that it chose itself with `WithRelay` or
+`RelayOnly`. Other relays, such as those in a peer's record, see a random one.
+
+The relay program logs the keys that connect to it. Your reverse proxy probably
+logs IP addresses.
+
+## IP addresses
+
+silk does **not** hide who you are on the network:
+
+- With hole punching, peers tell each other their public and local IP addresses.
+  **Anyone who can dial a listener can learn its IP address**, even if it closes the
+  connection afterwards.
+- A listener chooses its relays, so whoever runs them sees the IP address of those
+  who dial it.
+
+To keep IP addresses from other peers, use `RelayOnly` with a relay you trust. It
+never connects directly, publishes nothing, and asks no STUN server. The relay
+itself still sees the addresses.
+
+| Setup | Peers see your IP | Others that see it |
+|---|---|---|
+| `Default()` | yes | relays, DHT, pkarr, STUN |
+| `LAN()` | yes | the local network |
+| `DHTOnly()` | yes | relays, DHT, STUN |
+| `RelayOnly(...)` | **no** | the relays |
+
+If you need to be anonymous, silk is not the right tool.
+
+## Reporting a problem
+
+Please don't open a public issue for a security problem. Use
+[private reporting on GitHub](https://github.com/neozmmv/silk/security/advisories/new).
