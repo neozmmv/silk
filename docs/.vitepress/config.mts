@@ -9,6 +9,7 @@ export default defineConfig({
   // "/silk/" on github.io, "/" on a domain of its own. The workflow sets it.
   base: process.env.DOCS_BASE || '/',
   cleanUrls: true,
+  head: [['meta', { name: 'author', content: 'neozmmv' }]],
   themeConfig: {
     nav: [
       { text: 'Docs', link: '/getting-started', activeMatch: '^/(?!$)' },
@@ -20,8 +21,8 @@ export default defineConfig({
         items: [
           { text: 'Getting started', link: '/getting-started' },
           { text: 'How it works', link: '/how-it-works' },
-          { text: 'Presets and options', link: '/presets' },
           { text: 'Guides', link: '/guides' },
+          { text: 'Presets and options', link: '/presets' },
         ],
       },
       {
@@ -32,12 +33,21 @@ export default defineConfig({
           { text: 'Troubleshooting', link: '/troubleshooting' },
         ],
       },
-      { text: 'API reference', link: reference },
+      {
+        text: 'Under the hood',
+        items: [
+          { text: 'Technical description', link: '/technical' },
+          { text: 'API reference', link: reference },
+        ],
+      },
     ],
     outline: [2, 3],
     search: { provider: 'local' },
     socialLinks: [{ icon: 'github', link: repo }],
     editLink: { pattern: `${repo}/edit/master/docs/:path`, text: 'Edit this page' },
-    footer: { message: 'Released under the MIT or Apache 2.0 license.' },
+    footer: {
+      message: 'Released under the MIT and Apache 2.0 licenses.',
+      copyright: 'Made by <a href="https://github.com/neozmmv">neozmmv</a>',
+    },
   },
 })

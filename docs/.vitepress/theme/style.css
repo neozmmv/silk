@@ -11,3 +11,31 @@
   --vp-c-brand-3: #0f766e;
   --vp-c-brand-soft: rgba(94, 234, 212, 0.14);
 }
+
+/* The home page shows terminals where the theme expects a round picture. */
+.VPHero .image,
+.VPHero .image-container {
+  width: 100% !important;
+  height: auto !important;
+  margin: 0 !important;
+  transform: none !important;
+}
+
+@media (max-width: 959px) {
+  .VPHero .image { order: 2 !important; margin-top: 40px !important; }
+  .VPHero .main { order: 1 !important; }
+}
+
+@media (min-width: 960px) {
+  .VPHero .image { max-width: 500px; align-self: center; }
+}
+
+.VPHome .vp-doc.container { max-width: 1280px; margin-top: 56px; }
+
+/* Two pieces of code next to each other, on screens that are wide enough. */
+.compare { display: grid; gap: 0 24px; }
+.compare > div { min-width: 0; }
+
+@media (min-width: 1100px) {
+  .VPHome .compare { grid-template-columns: 1fr 1fr; }
+}

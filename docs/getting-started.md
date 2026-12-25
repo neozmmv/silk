@@ -1,74 +1,97 @@
 # Getting started
 
-silk connects two Go programs that know each other by public key. One
-**listens**, and the other **dials** its key.
+If you have used `net.Dial` and `net.Listen`, you already know most of silk. The
+difference is that you connect to a **public key** instead of an address.
 
-::: warning Work in progress
-silk is at `v0.x`: the API may still change between versions.
-:::
+One program **listens** and shows its key. The other **dials** that key. silk finds
+the way between them.
 
-## Try it
+## 1. Install it
 
-With Go installed, start a listener on one computer:
-
-```sh
-go run github.com/neozmmv/silk/examples/echo@latest listen
-```
-
-It prints its key. On another computer in the same network, or in another
-terminal, dial that key:
-
-```sh
-go run github.com/neozmmv/silk/examples/echo@latest dial <key> "hello"
-```
-
-You get `hello` back. On different networks this needs a relay, so give the
-listener [one of your own](./relay): `listen https://relay.example.com`. The
-dialer finds it by itself, some seconds after the listener starts.
-
-## Add it to your project
+In a Go module:
 
 ```sh
 go get github.com/neozmmv/silk@latest
 ```
 
-### Listen
+## 2. Listen
 
-<<< ../examples/echo/main.go#listen{go}
+<<< ./snippets/snippets.go#silk-listen{go}
 
-- `protocol` names what your program speaks, such as `"myapp/1"`. Both sides
-  must use the same name. Change it when you make an incompatible change.
-- `WithKey` keeps the same public key between runs. Without it, every run gets a
-  new one.
-- **Anyone who knows the key can connect.** Check `conn.RemoteKey()` if only some
-  peers should. [See how](./guides#accept-only-known-peers).
+- `"greet/1"` is a name you choose for what your program speaks. Both sides must
+  use the same one.
+- `ln.Key()` is what the other side needs. It looks like
+  `jnqxx3qofcz5f6pu7jqzpmh3pzjnlpecwvfq4odrubc2ir5v4n7q`. It isn't secret, so you
+  can send it in a message.
+- A connection carries **streams**, and each stream is a `net.Conn`. This one is
+  handled by a normal function that knows nothing about silk:
 
-Each connection carries streams. This sends back whatever arrives on the first
-one:
+<<< ./snippets/snippets.go#greet{go}
 
-<<< ../examples/echo/main.go#handle{go}
+## 3. Dial
 
-### Dial
+Turn the text into a key:
 
-<<< ../examples/echo/main.go#dial{go}
+<<< ./snippets/snippets.go#parse{go}
 
-A stream is a normal `net.Conn`, so it works with `io.Copy`, `bufio`,
-`encoding/json` and most Go libraries.
+Then connect and talk:
 
-## Three rules worth knowing
+<<< ./snippets/snippets.go#silk-dial{go}
 
-1. **Write first.** The other side only notices a new stream once something is
-   written to it.
-2. **Whoever reads last closes.** `Conn.Close` ends everything immediately, and
-   data that hasn't arrived yet is lost. To say "no more data" on a stream, use
-   `CloseWrite`.
-3. **Use one endpoint for many connections.** `silk.Dial` and `silk.Listen` each
-   create their own. If your program does more than one of these, use
-   [`silk.Bind`](./guides#use-one-endpoint).
+That's all. Encryption, finding the peer and getting through routers happen inside
+`Dial`.
+
+## Everything that uses `net.Conn` works
+
+Send JSON:
+
+<<< ./snippets/snippets.go#json{go}
+
+Or make HTTP requests to a peer:
+
+<<< ./snippets/snippets.go#http{go}
+
+## Try it without writing code
+
+This sends a file from one computer to another. On the first one:
+
+```sh
+go run github.com/neozmmv/silk/examples/sendfile@master send photo.jpg
+```
+
+It prints a key. On the second one, in the same network:
+
+```sh
+go run github.com/neozmmv/silk/examples/sendfile@master get <key> photo.jpg
+```
+
+The whole program is [explained in the guides](./guides#send-a-file).
+
+## Before you use it for real
+
+::: warning Across different networks you need a relay
+Peers on the same network find each other by themselves. Others meet through a relay
+first. silk comes with one for testing and development only, so
+[host your own](./relay) and give it to the listener:
+
+```go
+ln, err := silk.Listen("greet/1", silk.WithRelay("https://relay.example.com"))
+```
+
+The dialer finds it by itself.
+:::
+
+- **Keep your key.** Without [`WithKey`](./guides#keep-the-same-key), the listener gets
+  a new one on every run.
+- **Check who is calling.** Anyone who knows the key can connect.
+  [Accept only the peers you know](./guides#accept-only-known-peers) if that matters.
+- **Write first.** The other side only notices a new stream once something is written
+  to it.
+- **Whoever reads last closes.** `Conn.Close` ends everything immediately, and data
+  that hasn't arrived is lost. To say "no more data", use `CloseWrite` on the stream.
 
 ## Next
 
-- [How it works](./how-it-works): what happens between `Dial` and the first byte
-- [Presets and options](./presets): choose how peers are found
-- [Host a relay](./relay): needed for real use across networks
+- [Guides](./guides): send a file, build a chat, share a port and more
+- [How it works](./how-it-works): what happens inside `Dial`
 - [API reference](https://pkg.go.dev/github.com/neozmmv/silk): every type and function

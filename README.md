@@ -32,8 +32,10 @@ know before using silk:
 - **Anyone who knows a listener's key can dial it, and can learn its IP address.**
   See [Security and privacy](https://neozmmv.github.io/silk/security).
 
-The [examples](examples) are complete programs: an echo server, a chat, a port
-forwarder and a small mesh.
+The [examples](examples) are complete programs: sending a file, a chat, a port
+forwarder, a small mesh and an echo server.
+
+Made by [neozmmv](https://github.com/neozmmv).
 
 ## License
 

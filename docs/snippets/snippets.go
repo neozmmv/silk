@@ -3,11 +3,14 @@
 package snippets
 
 import (
+	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/neozmmv/silk"
@@ -137,4 +140,115 @@ func verify(ctx context.Context) error {
 	err := relay.Verify(ctx, "https://relay.example.com")
 	// #endregion verify
 	return err
+}
+
+// The same small server and client, with the standard library and with silk.
+
+// #region greet
+func greet(c net.Conn) {
+	defer c.Close()
+	name, _ := bufio.NewReader(c).ReadString('\n')
+	fmt.Fprintf(c, "hello, %s", name)
+}
+
+// #endregion greet
+
+func netListen() error {
+	// #region net-listen
+	ln, err := net.Listen("tcp", ":9000")
+	if err != nil {
+		return err
+	}
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go greet(conn)
+	}
+	// #endregion net-listen
+}
+
+func silkListen(ctx context.Context) error {
+	// #region silk-listen
+	ln, err := silk.Listen("greet/1")
+	if err != nil {
+		return err
+	}
+	fmt.Println("my key is", ln.Key())
+	for {
+		conn, err := ln.Accept(ctx)
+		if err != nil {
+			return err
+		}
+		go func() {
+			if stream, err := conn.AcceptStream(ctx); err == nil {
+				greet(stream)
+			}
+		}()
+	}
+	// #endregion silk-listen
+}
+
+func netDial() error {
+	// #region net-dial
+	conn, err := net.Dial("tcp", "203.0.113.7:9000")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	fmt.Fprintln(conn, "gopher")
+	reply, err := bufio.NewReader(conn).ReadString('\n')
+	// #endregion net-dial
+	_ = reply
+	return err
+}
+
+func silkDial(ctx context.Context, peerKey key.PublicKey) error {
+	// #region silk-dial
+	conn, err := silk.Dial(ctx, peerKey, "greet/1")
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	stream, err := conn.OpenStream(ctx)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintln(stream, "gopher")
+	reply, err := bufio.NewReader(stream).ReadString('\n')
+	// #endregion silk-dial
+	_ = reply
+	return err
+}
+
+func parse(text string) error {
+	// #region parse
+	peerKey, err := key.ParsePublicKey(text)
+	// #endregion parse
+	_ = peerKey
+	return err
+}
+
+func useJSON(stream *silk.Stream) error {
+	// #region json
+	type message struct{ From, Text string }
+
+	err := json.NewEncoder(stream).Encode(message{"ana", "hi!"})
+	// #endregion json
+	return err
+}
+
+func useHTTP(conn *silk.Conn) (*http.Response, error) {
+	// #region http
+	client := &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return conn.OpenStream(ctx)
+		},
+	}}
+	resp, err := client.Get("http://peer/status")
+	// #endregion http
+	return resp, err
 }

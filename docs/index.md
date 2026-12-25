@@ -2,22 +2,108 @@
 layout: home
 hero:
   name: silk
-  text: Connect Go programs by public key
-  tagline: No addresses, no accounts, no open ports. Connections are direct when the network allows it, and go through a relay when it doesn't.
+  text: Like net.Dial, but for public keys
+  tagline: Connect two Go programs wherever they are. No IP addresses, no accounts, no ports to open.
   actions:
     - theme: brand
       text: Getting started
       link: /getting-started
     - theme: alt
-      text: API reference
-      link: https://pkg.go.dev/github.com/neozmmv/silk
+      text: Technical description
+      link: /technical
+    - theme: alt
+      text: GitHub
+      link: https://github.com/neozmmv/silk
 features:
   - title: Dial a key
     details: A peer keeps its key when it changes networks, so you never need to know its IP address.
-  - title: Found without a central server
-    details: Peers find each other on the local network, in the BitTorrent DHT and through pkarr servers.
+    link: /getting-started
+  - title: Direct when possible
+    details: Peers connect straight through their routers. If that fails, a relay carries the traffic.
+    link: /how-it-works
   - title: Encrypted end to end
-    details: Connections are QUIC with TLS 1.3. Both sides prove they own their key, and relays can't read the data.
+    details: QUIC with TLS 1.3. Both sides prove they own their key, and relays can't read the data.
+    link: /security
   - title: Relays you can host
     details: One small container behind your own reverse proxy keeps your peers reachable.
+    link: /relay
 ---
+
+## If you know `net.Dial`, you know silk
+
+The program that connects:
+
+<div class="compare">
+<div>
+
+**Standard library**
+
+<<< ./snippets/snippets.go#net-dial{go}
+
+</div>
+<div>
+
+**silk**
+
+<<< ./snippets/snippets.go#silk-dial{go}
+
+</div>
+</div>
+
+And the one that waits:
+
+<div class="compare">
+<div>
+
+**Standard library**
+
+<<< ./snippets/snippets.go#net-listen{go}
+
+</div>
+<div>
+
+**silk**
+
+<<< ./snippets/snippets.go#silk-listen{go}
+
+</div>
+</div>
+
+Both call the same `greet(c net.Conn)`, because **a silk stream is a `net.Conn`**. Code
+you already have for TCP works on it, and so do `io.Copy`, `encoding/json` and
+`net/http`.
+
+| | `net` | `silk` |
+|---|---|---|
+| You connect to | an IP address and port | a public key |
+| Behind a home router | you have to open a port | no open port, a relay helps |
+| When the peer changes networks | its address changes | its key stays the same |
+| Encryption | you add TLS and certificates | always on |
+| Who is calling | an IP address | a key they proved they own |
+| Conversations per connection | one | many streams |
+
+## What you can build
+
+- **[Send a file](./guides#send-a-file)** straight to someone, without uploading it
+  anywhere first
+- **[Chat](./guides#build-a-chat)** between two terminals
+- **[Share a port](./guides#share-a-port)**, to reach SSH or a web server at home
+- **[A small mesh](./guides#build-a-small-mesh)**, where everyone is connected to
+  everyone
+
+Each one is a complete program that you can run and read.
+
+## How it connects
+
+<ConnectionDiagram />
+
+The listener publishes a small signed note that says where it can be reached. The
+dialer looks it up by key, connects, and both then try to find a direct path. Read
+[how it works](./how-it-works) for an easy explanation, or the
+[technical description](./technical) for protocols and formats.
+
+## Who makes it
+
+silk is an open source project by [**neozmmv**](https://github.com/neozmmv), released
+under the MIT and Apache 2.0 licenses. It is young, and its API may still change.
+[Ideas and bug reports](https://github.com/neozmmv/silk/issues) are welcome.

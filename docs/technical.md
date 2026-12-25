@@ -1,0 +1,134 @@
+# Technical description
+
+What silk does on the network, for those who want the details.
+[How it works](./how-it-works) is the easy version. Numbers here are those of the
+current version, and may change while silk is at `v0.x`.
+
+## Overview
+
+| Layer | What silk uses |
+|---|---|
+| Identity | Ed25519 key pairs |
+| Encryption and authentication | TLS 1.3, both sides with certificates |
+| Transport | [QUIC](https://www.rfc-editor.org/rfc/rfc9000), through [quic-go](https://github.com/quic-go/quic-go) |
+| Finding peers | mDNS, the BitTorrent DHT ([BEP 44](https://www.bittorrent.org/beps/bep_0044.html)) and [pkarr](https://pkarr.org) |
+| Getting through routers | Hole punching with [STUN](https://www.rfc-editor.org/rfc/rfc8489) |
+| Fallback | Relays, over WebSocket and https |
+
+QUIC doesn't know how its packets travel. silk gives it something that looks like a
+UDP socket whose addresses are public keys, and decides for each packet whether it
+goes through a relay or directly. That's why a connection can change paths without
+interruption.
+
+## Identity
+
+A public key has 32 bytes, written as 52 characters of lowercase base32 without
+padding. Secret keys are saved as PKCS #8 PEM, not encrypted, in files that only
+their owner can read.
+
+Each endpoint makes a self-signed certificate that only serves to carry its key.
+There are no certificate authorities. During the TLS handshake each side proves that
+it has the secret key, and the dialer stops unless the other key is exactly the one
+it dialed.
+
+The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 255 bytes.
+
+## Records
+
+A listener publishes a DNS message with TXT records at `_silk.<key>`, one for each
+relay:
+
+```txt
+relay=https://relay.example.com/relay
+```
+
+Here the key is written in z-base-32, as pkarr requires. The message is signed with
+the listener's key together with a timestamp in microseconds, which also tells newer
+records from older ones. It is a mutable item of the DHT, so the DHT and pkarr servers
+hold the same data.
+
+- Up to 4 relays, and no IP addresses.
+- Published again every hour, or a minute after a failure.
+- Not published until one of the relays works.
+
+On the local network, listeners answer mDNS questions for
+`<key>._silk._udp.local` over IPv4 multicast. The answer goes only to whoever asked,
+and does contain addresses. Listeners never announce themselves.
+
+## Dialing
+
+`Dial` asks all lookups at once and starts trying as soon as the first answers:
+
+1. Addresses from the local network are tried directly, 100 ms apart.
+2. Relays are tried one after another, starting 250 ms later to give direct
+   connections a head start. The next one starts after a second, or immediately if
+   one fails.
+3. The first connection that completes wins. The others are closed.
+
+A direct attempt may take 5 seconds, and one through a relay 10.
+
+## The relay protocol
+
+Peers connect to `/relay` with a WebSocket. Each binary message is one frame: a type,
+followed by its fields.
+
+| Frame | Type | Content |
+|---|---|---|
+| ServerChallenge | `0x01` | version (1), nonce (32) |
+| ClientAuth | `0x02` | public key (32), signature (64) |
+| ServerAuthOK | `0x03` | |
+| SendPacket | `0x04` | destination key (32), payload |
+| RecvPacket | `0x05` | source key (32), payload |
+| PeerGone | `0x06` | public key (32) |
+| Ping | `0x07` | data (8) |
+| Pong | `0x08` | data (8) |
+
+The peer signs `silk relay auth v1`, a zero byte and the nonce. The relay fills in the
+source key itself, so a peer can't send in someone else's name.
+
+A relay keeps no data. For each peer it queues up to 1024 frames or 1 MiB, and drops
+what doesn't fit, as any network does under load. QUIC sends it again. If a key connects
+twice, the newer connection replaces the older one.
+
+An endpoint uses its real key only on relays it chose itself. On those it finds in
+other peers' records it uses a random one. Otherwise, such a relay could pass its login
+on to the endpoint's own relay and take its place there. The peers' real keys are proven
+by TLS, whichever way the packets travel.
+
+## Hole punching
+
+Once two peers are connected through a relay:
+
+1. Each asks its STUN servers for its public IPv4 address, using the same UDP socket
+   that will carry the data.
+2. They exchange up to 12 addresses, public and local, on a QUIC stream that
+   applications don't see.
+3. For 5 seconds, both send small probes to all of the other's addresses every 200 ms.
+4. When a probe is answered, packets move to that path. A faster one replaces it later
+   if its round trip is at least 30% shorter.
+
+A probe has 33 bytes: a fixed prefix, a type, a random ID that the peer was told through
+the encrypted connection, and a random number that the answer must repeat. Strangers don't
+know the ID, so they get no answer.
+
+If no path is found, silk tries again after 15 seconds, then waits twice as long each
+time, up to 5 minutes. A path in use is probed every 2 seconds. After 5 seconds without
+an answer, packets go through the relay again.
+
+## Connections
+
+| Limit | Value |
+|---|---|
+| Keepalive | every 15 seconds |
+| Considered lost after | 1 minute of silence |
+| Open streams | 100 for each side |
+| Waiting for `Accept` | 64 connections for each listener, more are refused |
+
+## What it doesn't do yet
+
+- **Datagrams.** Streams are reliable and ordered. There is no way to send packets that
+  may be lost, which games, calls and VPNs prefer.
+- **Opening router ports** with UPnP, NAT-PMP or PCP.
+- **Groups.** Connections are between two peers. Anything larger is
+  [up to your program](./guides#build-a-small-mesh).
+- **Other languages.** There is only this Go library.

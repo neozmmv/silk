@@ -82,3 +82,5 @@ that.
 
 A peer that disappears without closing, for example because of a crash or a lost
 network, is noticed after up to a minute.
+
+The [technical description](./technical) has the protocols, formats and numbers.
