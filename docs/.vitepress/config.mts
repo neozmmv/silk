@@ -10,6 +10,14 @@ export default defineConfig({
   base: process.env.DOCS_BASE || '/',
   cleanUrls: true,
   head: [['meta', { name: 'author', content: 'neozmmv' }]],
+  markdown: {
+    // Hide the comments that mark which part of a program a page shows.
+    codeTransformers: [
+      {
+        preprocess: (code) => code.replace(/^[ \t]*\/\/ #(end)?region.*\n?/gm, ''),
+      },
+    ],
+  },
   themeConfig: {
     nav: [
       { text: 'Docs', link: '/getting-started', activeMatch: '^/(?!$)' },
