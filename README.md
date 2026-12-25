@@ -1,8 +1,8 @@
 # silk
 
-Connections between peers identified by public key, for Go. Work in progress:
-peers on the same local network connect directly, others go through a relay.
-Direct connections across the internet are not implemented yet.
+Connections between peers identified by public key, for Go. Peers connect
+directly when their networks allow it, and through a relay when they don't.
+Work in progress: the API may still change.
 
 ## Usage
 
@@ -43,16 +43,34 @@ ep, err := silk.Bind(ctx, silk.Minimal(),
 ```
 
 A listener publishes the URLs of its relays, signed with its key, to the DHT
-and pkarr servers. Anyone who knows the key can look it up. IP addresses
-are only told to those on the local network who ask for that exact key.
-`RelayOnly` publishes nothing.
+and pkarr servers. Anyone who knows the key can look it up. IP addresses are
+not published there. `RelayOnly` publishes nothing.
 
-`conn.Direct()` tells whether a connection avoids the relay.
+### Direct connections
+
+Peers on the same local network connect directly from the start. Others start
+on a relay, and then try to open a direct path through both routers (hole
+punching). If that works, the connection moves to it without interruption and
+no longer needs the relay. If the path fails later, the connection goes back.
+`conn.Direct()` tells which one is in use.
+
+It doesn't work on every network: when both routers are strict, as in many
+companies and mobile networks, traffic stays on the relay.
+
+Peers tell each other their IP addresses to do this, through their encrypted
+connection. **Anyone who can dial a listener can learn its IP address.** To
+hide it behind the relay, use `RelayOnly`, or `Minimal` with the lookups you
+want. `WithHolePunching(false)` turns this off for connections that start on a
+relay, but `Default` still connects directly within the local network.
+
+To learn their public address, peers ask the servers in
+`silk.DefaultSTUNServers`, run by Cloudflare and Google. Use `silk.WithSTUN` to
+choose others.
 
 ### Relays
 
-Peers that can't connect directly need a relay, which forwards their encrypted
-traffic. Only listeners choose relays: dialers use the ones the peer published.
+Relays introduce peers that are on different networks, and forward their
+encrypted traffic while there is no direct path. Only listeners choose relays: dialers use the ones the peer published.
 
 **The default relays are for testing and development only.** If a listener
 doesn't choose its own, `Default()` uses the public relays in
@@ -69,8 +87,9 @@ ln, err := silk.Listen("myapp/1", silk.WithKey(k),
 ```
 
 The listener stays connected to all of them, up to four, and can be reached
-while any of them works. Connections going through a relay that fails are lost
-if it doesn't come back within a minute, and have to be dialed again.
+while any of them works. If a relay fails, direct connections go on. Those still
+going through it are lost if it doesn't come back within a minute, and have to
+be dialed again.
 
 [examples/echo](examples/echo/main.go) is a complete program.
 
