@@ -43,11 +43,10 @@ The first terminal shows `hello from silk!`.
 
 | Line | What it does |
 |---|---|
-| `silk.Listen("hello/1")` | Waits for others. `"hello/1"` is a name you choose, and both sides must use the same one. |
+| `silk.Listen("hello/1")` | Waits for others. `"hello/1"` is a name you choose, like a port number. Both sides must use the same one. |
 | `ln.Key()` | The key that others dial, instead of an address. |
-| `silk.Dial(ctx, peer, "hello/1")` | Finds the owner of the key and connects, encrypted. |
-| `OpenStream`, `AcceptStream` | A stream is where data flows. A connection can have many. |
-| `CloseWrite` | Says "that was everything", so the other side stops reading. |
+| `silk.Dial(key, "hello/1")` | Finds the owner of the key and connects, encrypted. |
+| `conn.Close()` | Waits until the other side has read everything, then ends the connection. |
 
 ## 3. Send a file
 
@@ -55,11 +54,11 @@ A file works like a string. Only the highlighted lines are different.
 
 This receives the file. Save it as `receive/main.go`:
 
-<<< ../examples/file/receive/main.go{8,16,31-39 go}
+<<< ../examples/file/receive/main.go{7,13,25-33 go}
 
 This sends it. Save it as `send/main.go`:
 
-<<< ../examples/file/send/main.go{5,21,29-36 go}
+<<< ../examples/file/send/main.go{4,12,18-25 go}
 
 ```sh
 go run ./receive photo.jpg          # prints a key
@@ -70,26 +69,21 @@ The
 [file sharing guide](./guides#send-a-file) turns this into a small tool that serves many
 people and never overwrites files.
 
-## Coming from `net`?
+## It works with `net/http`
 
-The programs above handle one caller. A server that handles many looks the way you'd
-expect. This one, with the standard library, answers everyone who sends their name:
+`silk.Listen` returns a `net.Listener`, so Go's web server runs on it. This one shares
+the current folder with anyone who has the key, without opening a port:
 
-<<< ./snippets/netserver/main.go{go}
+<<< ./snippets/webserver/main.go{go}
 
-And this is the same server with silk. The function `greet` hasn't changed at all:
+And this is a client. It opens one [endpoint](./guides#use-one-endpoint) and uses it
+for every request:
 
-<<< ./snippets/silkserver/main.go{go}
+<<< ./snippets/webclient/main.go{go}
 
-## Everything that uses `net.Conn` works
-
-Send JSON:
+The same goes for everything else that takes a `net.Conn`, such as JSON:
 
 <<< ./snippets/snippets.go#json{go}
-
-Or make HTTP requests to a peer:
-
-<<< ./snippets/snippets.go#http{go}
 
 ## Before you use it for real
 
@@ -109,10 +103,8 @@ The dialer finds it by itself.
   a new one on every run.
 - **Check who is calling.** Anyone who knows the key can connect.
   [Accept only the peers you know](./guides#accept-only-known-peers) if that matters.
-- **Write first.** The other side only notices a new stream once something is written
-  to it.
-- **Whoever reads last closes.** `Conn.Close` ends everything immediately, and data
-  that hasn't arrived is lost. To say "no more data", use `CloseWrite` on the stream.
+- **Always close connections.** `Close` makes sure that everything arrived. If your
+  program exits without it, the last data may be lost.
 
 ## Next
 

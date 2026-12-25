@@ -73,12 +73,18 @@ connection returns to the relay after about five seconds.
 
 `conn.Direct()` tells which one is in use right now.
 
+## Closing
+
+With TCP, the operating system still delivers what you wrote after your program ends.
+silk is part of your program, so nobody would. That's why `Close` waits until the other
+side has read everything. It gives up if the other side reads nothing for 10 seconds,
+and then returns an error.
+
 ## Streams
 
-Connections use [QUIC](https://quicwg.org). Each carries many independent streams
-in both directions, so a slow file transfer doesn't hold up a chat message. Each
-side can have 100 streams open at once. `OpenStream` waits for a free one after
-that.
+Connections use [QUIC](https://quicwg.org), which can carry many independent streams at
+once. `Dial` and `Listen` use one and hide the rest. If your program needs more, it can
+open a [session](./guides#use-sessions-for-many-streams).
 
 A peer that disappears without closing, for example because of a crash or a lost
 network, is noticed after up to a minute.

@@ -11,7 +11,7 @@
 ## What it leaves to you
 
 - **Who may connect.** Anyone who knows a listener's key can dial it. Knowing a key
-  is not a permission: [check `RemoteKey`](./guides#accept-only-known-peers).
+  is not a permission: [check who it is](./guides#accept-only-known-peers).
 - **Sharing keys.** silk can't tell whether a key belongs to the person you think.
   Exchange keys in a way you trust.
 - **Protecting the key file.** It isn't encrypted. There is no way to revoke a key:

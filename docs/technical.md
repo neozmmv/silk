@@ -31,7 +31,9 @@ There are no certificate authorities. During the TLS handshake each side proves 
 it has the secret key, and the dialer stops unless the other key is exactly the one
 it dialed.
 
-The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 255 bytes.
+The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 250 bytes. Normal
+connections put `conn:` before it and [sessions](./guides#use-sessions-for-many-streams)
+use it as it is, so the two never connect to each other by mistake.
 
 ## Records
 
@@ -129,8 +131,20 @@ an answer, packets go through the relay again.
 |---|---|
 | Keepalive | every 15 seconds |
 | Considered lost after | 1 minute of silence |
-| Open streams | 100 for each side |
+| Open streams | 100 for each side of a session |
 | Waiting for `Accept` | 64 connections for each listener, more are refused |
+
+### Normal connections
+
+A `Conn` is a QUIC connection with two streams, both opened by the dialer. The first
+carries the data. On the second, each side reports how many bytes its program has read,
+as an 8-byte number, at most every 100 ms. The highest possible number means that it
+won't read any more.
+
+`Close` ends the first stream and waits until the reported number matches what was
+written, or for 10 seconds without progress. Then it closes the QUIC connection, with
+code 3 if everything arrived. The other side takes that as the end of the data, and any
+other code as an error.
 
 ## What it doesn't do yet
 

@@ -11,13 +11,13 @@ Work in progress: the API may still change.
 go get github.com/neozmmv/silk@latest
 ```
 
-One program waits for a message, and prints the key that others can dial:
+It works like `net.Listen` and `net.Dial`. One program waits for a message, and prints
+the key that others can dial:
 
 ```go
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
@@ -26,24 +26,19 @@ import (
 )
 
 func main() {
-	ctx := context.Background()
-
 	ln, err := silk.Listen("hello/1")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ln.Close()
 	fmt.Println("my key:", ln.Key())
 
-	conn, err := ln.Accept(ctx)
+	conn, err := ln.Accept()
 	if err != nil {
 		log.Fatal(err)
 	}
-	stream, err := conn.AcceptStream(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-	text, err := io.ReadAll(stream)
+	defer conn.Close()
+
+	text, err := io.ReadAll(conn)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -57,37 +52,26 @@ The other one sends it, knowing only that key:
 package main
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"os"
 
 	"github.com/neozmmv/silk"
-	"github.com/neozmmv/silk/key"
 )
 
 func main() {
-	ctx := context.Background()
+	conn, err := silk.Dial(os.Args[1], "hello/1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
 
-	// The key that the other program printed.
-	peer, err := key.ParsePublicKey(os.Args[1])
-	if err != nil {
-		log.Fatal(err)
-	}
-	conn, err := silk.Dial(ctx, peer, "hello/1")
-	if err != nil {
-		log.Fatal(err)
-	}
-	stream, err := conn.OpenStream(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
-
-	fmt.Fprint(stream, "hello from silk!")
-	stream.CloseWrite()     // that was everything
-	<-conn.Context().Done() // wait until it was read
+	fmt.Fprint(conn, "hello from silk!")
 }
 ```
+
+`conn` is a `net.Conn` and `ln` is a `net.Listener`, so they work with `net/http` and
+everything else that uses those.
 
 Connections are QUIC, encrypted end to end: relays can't read them. Two things to
 know before using silk:

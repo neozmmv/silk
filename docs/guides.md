@@ -21,13 +21,11 @@ silksend get <key> photo.jpg
 Between different networks, tell the sender to use your relay:
 `silksend -relay https://relay.example.com send photo.jpg`.
 
-**The sender** listens, and copies the file to whoever connects. Copying to a peer is
-the same `io.Copy` as for anything else:
+**The sender** listens, and copies the file to whoever connects:
 
 <<< ../examples/silksend/main.go#send{go}
 
-**The receiver** dials, and copies from the stream to a file. It ends when the sender
-calls `CloseWrite`. If the connection is lost before that, `io.Copy` returns an error,
+**The receiver** dials, and copies from the connection to a file. The size comes first,
 so an incomplete file is never mistaken for a complete one:
 
 <<< ../examples/silksend/main.go#get{go}
@@ -48,8 +46,8 @@ like a password: **whoever has the file can pretend to be this peer**. Add it to
 
 ## Accept only known peers
 
-Anyone who knows a listener's key can connect to it. `RemoteKey` tells who it is,
-and can't be faked:
+Anyone who knows a listener's key can connect to it. The remote address of a connection
+is the other side's key, which can't be faked:
 
 <<< ./snippets/snippets.go#allow{go}
 
@@ -60,14 +58,41 @@ that opens many connections, or both dials and listens, should create a single o
 
 <<< ./snippets/snippets.go#endpoint{go}
 
+It takes the same [presets and options](./presets).
+
 ## Handle errors
 
 <<< ./snippets/snippets.go#errors{go}
 
-Always give `Dial` a time limit. After a connection ends, errors match
-`net.ErrClosed`:
+`Dial` gives up after 30 seconds. For another limit, or to cancel it, use
+`DialContext`:
 
-<<< ./snippets/snippets.go#closed{go}
+<<< ./snippets/snippets.go#timeout{go}
+
+`Close` can fail too. It waits until the other side has read everything, and returns an
+error if that doesn't happen. Check it when it matters that the data arrived.
+
+## Use sessions for many streams
+
+Every `Dial` finds the peer and connects again. If you need many conversations with the
+same peer, open a **session** once, and as many streams on it as you like. They are cheap,
+start immediately and don't slow each other down.
+
+<<< ./snippets/snippets.go#session-dial{go}
+
+The other side:
+
+<<< ./snippets/snippets.go#session-listen{go}
+
+This is the lower level that normal connections are made of, so you take care of more:
+
+- **Both sides must use sessions.** `DialSession` doesn't reach a normal `Listen`.
+- **Write first.** The other side only notices a new stream once something is written to
+  it.
+- **Whoever reads last closes.** `Session.Close` doesn't wait, and data that wasn't read
+  yet is lost. To say "no more data" on a stream, use `CloseWrite`.
+
+[Share a port](#share-a-port) is a complete example.
 
 ## Build a chat
 
@@ -75,7 +100,7 @@ One side listens and accepts a single connection:
 
 <<< ../examples/chat/main.go#listen{go}
 
-The other dials and writes first, so that the listener notices the stream:
+The other one dials:
 
 <<< ../examples/chat/main.go#dial{go}
 
@@ -111,12 +136,14 @@ forward connect <home key> 127.0.0.1:2222
 ssh -p 2222 you@127.0.0.1
 ```
 
-The sharing side checks who is calling, then connects each stream to the port:
+A browser or SSH client may open many connections, so this uses a
+[session](#use-sessions-for-many-streams). The sharing side checks who is calling, then
+connects each stream to the port:
 
 <<< ../examples/forward/main.go#share{go}
 
 The other side accepts normal TCP connections and gives each its own stream. It
-keeps one silk connection for all of them:
+keeps one session for all of them:
 
 <<< ../examples/forward/main.go#connect{go}
 

@@ -21,7 +21,9 @@ a listener stops. With `RelayOnly`, check that both use the same relay.
 ## "peer does not accept this protocol"
 
 The peer is online, but isn't listening for that name (`ErrProtocolRefused`).
-Compare the names on both sides: `myapp/1` and `myapp/2` are different.
+Compare the names on both sides: `myapp/1` and `myapp/2` are different. It also happens if
+only one side uses [sessions](./guides#use-sessions-for-many-streams), or if one uses silk
+`v0.1.0` and the other a newer version.
 
 ## It stays on the relay
 
@@ -44,20 +46,25 @@ Everything still works through the relay, only slower. Its speed limit is
 - Searches use IPv4 multicast on UDP port 5353. It usually doesn't cross VPNs,
   network segments or Docker's default networks.
 
-## `AcceptStream` never returns
+## `Close` takes 10 seconds, or returns an error
 
-The other side opened a stream but hasn't written to it yet. A stream is only
-noticed after its first byte.
+It waits for the other side to read what you wrote, and that isn't happening. Make sure
+that the other program reads everything it is sent, or closes its connection when it
+isn't interested.
 
 ## The last data is missing
 
-`Conn.Close` was called before everything arrived. Call `CloseWrite` on the stream
-when done writing, and let the side that reads last close the connection.
+The program ended without calling `Close` on the connection, or before `Close` returned.
+Remember that `log.Fatal` and `os.Exit` skip `defer`.
 
-## `OpenStream` hangs
+## With sessions
 
-100 streams are already open. A stream only makes room for another once both sides
-have finished with it, so call `Close` on every stream, on both sides.
+- **`AcceptStream` never returns.** The other side hasn't written to the stream yet. It is
+  only noticed after its first byte.
+- **The last data is missing.** `Session.Close` doesn't wait. Call `CloseWrite` on the
+  stream when done writing, and let the side that reads last close the session.
+- **`OpenStream` hangs.** 100 streams are already open. Call `Close` on every stream, on
+  both sides, to make room.
 
 ## A stopped peer still looks connected
 

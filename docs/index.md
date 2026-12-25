@@ -54,28 +54,27 @@ That's all there is to it. [Run them yourself](./getting-started) in a few minut
 
 ## If you know `net.Dial`, you know silk
 
-Here is the program that dials again, next to one that uses TCP:
+These are the same two programs with TCP. Only the highlighted lines are different:
 
 <div class="compare">
 <div>
 
-**Standard library**
+**The listener, with TCP**
 
-<<< ./snippets/netdial/main.go{go}
+<<< ./snippets/netlisten/main.go{7,11,15 go}
 
 </div>
 <div>
 
-**silk**
+**The dialer, with TCP**
 
-<<< ../examples/hello/dial/main.go{go}
+<<< ./snippets/netdial/main.go{6,11,17 go}
 
 </div>
 </div>
 
-There are two differences. You dial a key instead of an address, and you open a stream
-on the connection, because it can have many. **A stream is a `net.Conn`**, so code you
-already have for TCP works on it, and so do `io.Copy`, `encoding/json` and `net/http`.
+silk gives you a real `net.Conn` and a real `net.Listener`. Code you already have for
+TCP works with them, and so do `io.Copy`, `encoding/json` and `net/http`.
 
 | | `net` | `silk` |
 |---|---|---|
@@ -84,7 +83,7 @@ already have for TCP works on it, and so do `io.Copy`, `encoding/json` and `net/
 | When the peer changes networks | its address changes | its key stays the same |
 | Encryption | you add TLS and certificates | always on |
 | Who is calling | an IP address | a key they proved they own |
-| Conversations per connection | one | many streams |
+| Conversations per connection | one | one, or [many](./guides#use-sessions-for-many-streams) if you want |
 
 ## Send a file
 
@@ -95,14 +94,14 @@ The same two programs as above. Only the highlighted lines are different:
 
 **One computer receives**
 
-<<< ../examples/file/receive/main.go{8,16,31-39 go}
+<<< ../examples/file/receive/main.go{7,13,25-33 go}
 
 </div>
 <div>
 
 **The other one sends**
 
-<<< ../examples/file/send/main.go{5,21,29-36 go}
+<<< ../examples/file/send/main.go{4,12,18-25 go}
 
 </div>
 </div>
