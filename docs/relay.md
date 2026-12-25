@@ -13,16 +13,25 @@ docker compose up -d
 ```
 
 The relay now listens on `127.0.0.1:7455`, which spells SILK on a phone keypad.
-Only this machine can reach it.
+Only this machine can reach it, so peers can't use it yet. That's the next step.
 
 ::: details What's in the compose file
 <<< ../deploy/compose.yaml
 :::
 
-## 2. Point your proxy at it
+## 2. Point your reverse proxy at it
 
-silk only accepts `https`. Your proxy handles the certificate and must allow
-WebSockets.
+**You must do this step yourself.** The relay speaks plain HTTP and doesn't come with
+a proxy or a certificate, while silk only accepts `https`. So your own reverse proxy
+has to receive the https traffic and pass it on to the relay's port, `7455`:
+
+```txt
+peers ── https, port 443 ──▶ your reverse proxy ── http ──▶ 127.0.0.1:7455 (relay)
+```
+
+1. Point a domain, such as `relay.example.com`, at your server.
+2. Set up https for it in your proxy.
+3. Forward that domain to `http://127.0.0.1:7455`, with WebSockets allowed:
 
 ::: code-group
 
@@ -50,6 +59,17 @@ relay.example.com {
   longer than that.
 - If the proxy runs in Docker, `127.0.0.1` is the proxy's own container. Put both
   on the same Docker network and use `http://relay:7455`.
+
+### Which ports to open
+
+Only the proxy's **TCP port 443**. Some proxies also need port 80 to get their
+certificate. Keep `7455` closed to the internet.
+
+**No UDP port is needed**, not even for hole punching. The relay only introduces the
+peers. Direct traffic then flows between them without touching your server, and
+public STUN servers tell them their addresses. The peers don't need to open ports on
+their routers either, but their networks must allow outgoing UDP. Otherwise they
+stay on the relay.
 
 ## 3. Check it
 
