@@ -1,10 +1,12 @@
 // Command echo shows a complete silk connection.
 //
+//	go run ./examples/echo listen
 //	go run ./examples/echo listen https://relay.example.com
 //	go run ./examples/echo dial <key> "hello"
 //
-// The dialer finds the listener through the DHT or pkarr servers, which can
-// take some seconds after the listener starts. The listener keeps its identity in echo.key, so its key stays the same.
+// Without a relay, the listener can only be reached from the local network.
+// With one, it can be reached from anywhere, some seconds after it starts.
+// The listener keeps its identity in echo.key, so its key stays the same.
 package main
 
 import (
@@ -25,24 +27,26 @@ func main() {
 	log.SetFlags(0)
 	var err error
 	switch args := os.Args[1:]; {
+	case len(args) == 1 && args[0] == "listen":
+		err = listen(silk.Default())
 	case len(args) == 2 && args[0] == "listen":
-		err = listen(args[1])
+		err = listen(silk.Default(), silk.WithRelay(args[1]))
 	case len(args) == 3 && args[0] == "dial":
 		err = dial(args[1], args[2])
 	default:
-		log.Fatal("usage: echo listen <relay> | echo dial <key> <message>")
+		log.Fatal("usage: echo listen [relay] | echo dial <key> <message>")
 	}
 	if err != nil {
 		log.Fatal(err)
 	}
 }
 
-func listen(relay string) error {
+func listen(opts ...silk.Option) error {
 	k, err := key.LoadOrGenerate("echo.key")
 	if err != nil {
 		return err
 	}
-	ln, err := silk.Listen(protocol, silk.WithRelay(relay), silk.WithKey(k))
+	ln, err := silk.Listen(protocol, append(opts, silk.WithKey(k))...)
 	if err != nil {
 		return err
 	}
@@ -105,6 +109,6 @@ func dial(peer, message string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("%s\n", reply)
+	fmt.Printf("%s (direct: %v)\n", reply, conn.Direct())
 	return nil
 }

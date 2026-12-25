@@ -1,7 +1,8 @@
 # silk
 
 Connections between peers identified by public key, for Go. Work in progress:
-traffic goes through a relay, direct connections are not implemented yet.
+peers on the same local network connect directly, others go through a relay.
+Direct connections across the internet are not implemented yet.
 
 ## Usage
 
@@ -25,15 +26,15 @@ and use its `Dial` and `Listen` methods.
 
 ### Finding peers
 
-A listener publishes the URL of its relay, signed with its key. Presets choose
-where, and go before other options:
+Presets choose how peers are found, and go before other options:
 
-| Preset | DHT | pkarr servers | Relay |
-|---|---|---|---|
-| `Default()`, used if none is given | yes | yes | add `WithRelay` to listen |
-| `DHTOnly()` | yes | | add `WithRelay` to listen |
-| `RelayOnly(url)` | | | `url`, which both peers must use |
-| `Minimal()` | | | add `WithRelay`, `WithLookup` |
+| Preset | Local network (mDNS) | DHT | pkarr servers | Relay |
+|---|---|---|---|---|
+| `Default()`, used if none is given | yes | yes | yes | add `WithRelay` to be reachable from anywhere |
+| `LAN()` | yes | | | |
+| `DHTOnly()` | | yes | | add `WithRelay` to listen |
+| `RelayOnly(url)` | | | | `url`, which both peers must use |
+| `Minimal()` | | | | add `WithRelay`, `WithLookup` |
 
 ```go
 ep, err := silk.Bind(ctx, silk.Minimal(),
@@ -41,8 +42,12 @@ ep, err := silk.Bind(ctx, silk.Minimal(),
     silk.WithRelay("https://relay.example.com"))
 ```
 
-Anyone who knows a public key can look up its relay. IP addresses are never
-published. `RelayOnly` publishes nothing.
+A listener with a relay publishes the relay's URL, signed with its key, to the
+DHT and pkarr servers. Anyone who knows the key can look it up. IP addresses
+are only told to those on the local network who ask for that exact key.
+`RelayOnly` publishes nothing.
+
+`conn.Direct()` tells whether a connection avoids the relay.
 
 [examples/echo](examples/echo/main.go) is a complete program.
 
