@@ -73,9 +73,7 @@ func (m *mdnsLookup) Publish(_ context.Context, k key.Key, info Info) error {
 		return errClosed
 	}
 	if m.conn == nil {
-		// This also lets other programs, like the system's own mDNS
-		// service, keep using the same port.
-		conn, err := net.ListenMulticastUDP("udp4", nil, mdnsGroup)
+		conn, err := listenMDNS()
 		if err != nil {
 			return fmt.Errorf("lookup: start mDNS: %w", err)
 		}
@@ -85,6 +83,23 @@ func (m *mdnsLookup) Publish(_ context.Context, k key.Key, info Info) error {
 	}
 	m.published[mdnsName(k.Public())] = info
 	return nil
+}
+
+// listenMDNS opens the mDNS port on one interface; joinLoop adds the others.
+// Letting the system pick one fails on Linux without a default route, which
+// is normal in networks with no internet connection.
+//
+// This also lets other programs, like the system's own mDNS service, keep
+// using the same port.
+func listenMDNS() (*net.UDPConn, error) {
+	err := errors.New("no network interface supports multicast")
+	for _, ifi := range multicastInterfaces() {
+		var conn *net.UDPConn
+		if conn, err = net.ListenMulticastUDP("udp4", &ifi, mdnsGroup); err == nil {
+			return conn, nil
+		}
+	}
+	return nil, err
 }
 
 // joinLoop listens on every network interface, including new ones.
