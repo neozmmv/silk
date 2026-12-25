@@ -101,8 +101,8 @@ func TestRelayIsUsedWhenDirectFails(t *testing.T) {
 	}
 	defer silent.Close()
 	records.setInfo(server.Key(), lookup.Info{
-		Relay: r.http.URL,
-		Addrs: []netip.AddrPort{silent.LocalAddr().(*net.UDPAddr).AddrPort()},
+		Relays: []string{r.http.URL},
+		Addrs:  []netip.AddrPort{silent.LocalAddr().(*net.UDPAddr).AddrPort()},
 	})
 
 	client := bindMinimal(t, r, WithLookup(records))

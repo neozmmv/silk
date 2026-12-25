@@ -98,9 +98,15 @@ func recordName(pk key.PublicKey) (dnsmessage.Name, error) {
 }
 
 func encodePacket(pk key.PublicKey, info Info) ([]byte, error) {
-	txt := relayPrefix + info.Relay
-	if info.Relay == "" || len(txt) > maxTXTSize {
-		return nil, fmt.Errorf("lookup: relay URL must have 1 to %d bytes", maxTXTSize-len(relayPrefix))
+	if len(info.Relays) == 0 || len(info.Relays) > MaxRelays {
+		return nil, fmt.Errorf("lookup: a record needs 1 to %d relays", MaxRelays)
+	}
+	var txt []string
+	for _, url := range info.Relays {
+		if url == "" || len(relayPrefix+url) > maxTXTSize {
+			return nil, fmt.Errorf("lookup: relay URL must have 1 to %d bytes", maxTXTSize-len(relayPrefix))
+		}
+		txt = append(txt, relayPrefix+url)
 	}
 	name, err := recordName(pk)
 	if err != nil {
@@ -110,7 +116,7 @@ func encodePacket(pk key.PublicKey, info Info) ([]byte, error) {
 		Header: dnsmessage.Header{Response: true, Authoritative: true},
 		Answers: []dnsmessage.Resource{{
 			Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET, TTL: recordTTL},
-			Body:   &dnsmessage.TXTResource{TXT: []string{txt}},
+			Body:   &dnsmessage.TXTResource{TXT: txt},
 		}},
 	}
 	packet, err := msg.Pack()
@@ -134,16 +140,29 @@ func decodePacket(pk key.PublicKey, packet []byte) (Info, error) {
 	if err != nil {
 		return Info{}, err
 	}
+	var info Info
 	for _, answer := range msg.Answers {
 		txt, ok := answer.Body.(*dnsmessage.TXTResource)
 		if !ok || !strings.EqualFold(answer.Header.Name.String(), want.String()) {
 			continue
 		}
 		for _, s := range txt.TXT {
-			if url, ok := strings.CutPrefix(s, relayPrefix); ok && url != "" {
-				return Info{Relay: url}, nil
-			}
+			info.addRelay(s)
 		}
 	}
-	return Info{}, ErrNotFound
+	if len(info.Relays) == 0 {
+		return Info{}, ErrNotFound
+	}
+	return info, nil
+}
+
+// addRelay adds the relay in a TXT string, if there is one, and reports
+// whether there was. Extra relays are ignored: a peer must not be able to
+// make others connect to a long list of servers.
+func (i *Info) addRelay(txt string) bool {
+	url, ok := strings.CutPrefix(txt, relayPrefix)
+	if ok && url != "" && len(i.Relays) < MaxRelays {
+		i.Relays = append(i.Relays, url)
+	}
+	return ok
 }

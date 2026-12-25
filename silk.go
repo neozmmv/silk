@@ -55,8 +55,9 @@ func Dial(ctx context.Context, peer key.PublicKey, protocol string, opts ...Opti
 // Listen accepts connections for one protocol. Use WithKey to keep the same
 // public key between runs; without it, every call uses a new random key.
 //
-// Add WithRelay to be reachable from outside the local network. Others can
-// find the listener through the DHT and pkarr some seconds after it starts.
+// It can be reached from the local network immediately, and from elsewhere some
+// seconds later, through a relay. The default relays are only for development:
+// use WithRelay with your own for anything else.
 //
 // Closing the listener also closes the endpoint created for it, including
 // the connections it accepted.

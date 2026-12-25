@@ -156,8 +156,10 @@ func mdnsAnswer(query []byte, published map[string]Info, local func() []netip.Ad
 			continue
 		}
 		var txt []string
-		if info.Relay != "" && len(relayPrefix+info.Relay) <= maxTXTSize {
-			txt = append(txt, relayPrefix+info.Relay)
+		for _, url := range info.Relays {
+			if len(relayPrefix+url) <= maxTXTSize {
+				txt = append(txt, relayPrefix+url)
+			}
 		}
 		for _, a := range expandAddrs(info.Addrs, local) {
 			txt = append(txt, addrPrefix+a.String())
@@ -348,9 +350,10 @@ func parseMDNSAnswer(b []byte, id uint16, peer key.PublicKey) (Info, bool) {
 			continue
 		}
 		for _, s := range txt.TXT {
-			if url, ok := strings.CutPrefix(s, relayPrefix); ok {
-				info.Relay = url
-			} else if a, ok := strings.CutPrefix(s, addrPrefix); ok {
+			if info.addRelay(s) {
+				continue
+			}
+			if a, ok := strings.CutPrefix(s, addrPrefix); ok {
 				addr, err := netip.ParseAddrPort(a)
 				if err == nil && addr.Port() != 0 && len(info.Addrs) < mdnsMaxAddrs {
 					info.Addrs = append(info.Addrs, addr)
@@ -358,7 +361,7 @@ func parseMDNSAnswer(b []byte, id uint16, peer key.PublicKey) (Info, bool) {
 			}
 		}
 	}
-	return info, info.Relay != "" || len(info.Addrs) > 0
+	return info, len(info.Relays) > 0 || len(info.Addrs) > 0
 }
 
 func (m *mdnsLookup) Close() error {

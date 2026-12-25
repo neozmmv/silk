@@ -22,12 +22,12 @@ type memory struct {
 func newMemory() *memory { return &memory{records: map[key.PublicKey]lookup.Info{}} }
 
 func (m *memory) Publish(_ context.Context, k key.Key, info lookup.Info) error {
-	m.set(k.Public(), info.Relay)
+	m.setInfo(k.Public(), info)
 	return nil
 }
 
 func (m *memory) set(pk key.PublicKey, relay string) {
-	m.setInfo(pk, lookup.Info{Relay: relay})
+	m.setInfo(pk, lookup.Info{Relays: []string{relay}})
 }
 
 func (m *memory) setInfo(pk key.PublicKey, info lookup.Info) {
@@ -252,22 +252,26 @@ func TestPresets(t *testing.T) {
 	}
 	const url = "https://relay.example.com"
 	tests := []struct {
-		name    string
-		cfg     config
-		relay   string
-		lookups int
+		name                      string
+		cfg                       config
+		relays, fallback, lookups int
 	}{
-		{"Default", apply(Default()), "", 3},
-		{"LAN", apply(LAN()), "", 1},
-		{"Default with relay", apply(Default(), WithRelay(url)), url, 3},
-		{"DHTOnly", apply(DHTOnly()), "", 1},
-		{"RelayOnly replaces Default", apply(Default(), RelayOnly(url)), url, 0},
-		{"Minimal", apply(Minimal()), "", 0},
-		{"Minimal with lookup", apply(Minimal(), WithLookup(DHT())), "", 1},
+		{"Default", apply(Default()), 0, len(DefaultRelays), 3},
+		{"Default with relays", apply(Default(), WithRelay(url, url)), 2, len(DefaultRelays), 3},
+		{"LAN", apply(LAN()), 0, 0, 1},
+		{"DHTOnly", apply(DHTOnly()), 0, 0, 1},
+		{"RelayOnly replaces Default", apply(Default(), RelayOnly(url)), 1, 0, 0},
+		{"Minimal", apply(Minimal()), 0, 0, 0},
+		{"Minimal with lookup", apply(Minimal(), WithLookup(DHT())), 0, 0, 1},
 	}
 	for _, tt := range tests {
-		if tt.cfg.relayURL != tt.relay || len(tt.cfg.lookups) != tt.lookups {
-			t.Errorf("%s: got relay %q and %d lookups", tt.name, tt.cfg.relayURL, len(tt.cfg.lookups))
+		c := tt.cfg
+		if len(c.relays) != tt.relays || len(c.fallbackRelays) != tt.fallback || len(c.lookups) != tt.lookups {
+			t.Errorf("%s: got %d relays, %d fallback relays and %d lookups",
+				tt.name, len(c.relays), len(c.fallbackRelays), len(c.lookups))
 		}
+	}
+	if _, err := parseRelays(DefaultRelays); err != nil {
+		t.Errorf("DefaultRelays: %v", err)
 	}
 }

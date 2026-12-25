@@ -10,12 +10,26 @@ import (
 	"github.com/neozmmv/silk/lookup"
 )
 
+// DefaultRelays are public relays run by the silk project, used by listeners
+// with the Default preset that don't choose their own with WithRelay.
+//
+// They are meant for trying silk out and for development. They have limits,
+// and may be slow or unavailable at any time. For anything others depend on,
+// run your own: see the README.
+var DefaultRelays = []string{
+	"https://silk1.neozmmv.dev",
+}
+
 type config struct {
-	key      *key.Key
-	relayURL string
-	lookups  []lookup.Lookup
-	rootCAs  *x509.CertPool
-	logger   *slog.Logger
+	key     *key.Key
+	relays  []string
+	lookups []lookup.Lookup
+	rootCAs *x509.CertPool
+
+	// fallbackRelays are only used to listen, and only if relays is empty.
+	fallbackRelays []string
+
+	logger *slog.Logger
 }
 
 // Option configures an Endpoint. Options apply in order.
@@ -28,54 +42,62 @@ type Option func(*config)
 // Default is a preset that finds peers on the local network, and elsewhere
 // through the DHT and pkarr servers.
 //
-// It has no relay of its own, since silk doesn't run a public one. That is
-// enough to dial, because the peer's record says which relay to use. To be
-// reachable from outside the local network, a listener must add WithRelay.
+// Listeners use DefaultRelays, which are only meant for development, unless
+// WithRelay chooses others. Endpoints that only dial need no relay, because
+// the peer's record says which ones it uses.
 func Default() Option {
-	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS(), lookup.DHT(), lookup.Pkarr()} })
+	p := preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS(), lookup.DHT(), lookup.Pkarr()} })
+	return func(c *config) {
+		p(c)
+		c.fallbackRelays = DefaultRelays
+	}
 }
 
 // DHTOnly is a preset that finds peers only through the DHT. That depends on
 // no particular server, and takes a few seconds. To listen, add WithRelay.
 func DHTOnly() Option {
-	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT()} })
+	return preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT()} })
 }
 
 // LAN is a preset that only reaches peers on the local network, directly. It
 // needs no servers and no internet connection.
 func LAN() Option {
-	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS()} })
+	return preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS()} })
 }
 
-// RelayOnly is a preset that reaches peers only through the relay at url,
-// and publishes nothing. Both peers must use the same relay.
-//
-// The URL must be https. "https://relay.example.com" is enough: the /relay
-// path is added if there is none. Bind fails if it isn't a silk relay.
-func RelayOnly(url string) Option {
-	return preset(url, func() []lookup.Lookup { return nil })
+// RelayOnly is a preset that reaches peers only through the given relays, and
+// publishes nothing. Both peers must have at least one relay in common. The
+// URLs follow the same rules as in WithRelay.
+func RelayOnly(urls ...string) Option {
+	return preset(urls, func() []lookup.Lookup { return nil })
 }
 
 // Minimal is a preset with no relay and no lookups, to build on with
 // WithRelay and WithLookup.
 func Minimal() Option {
-	return preset("", func() []lookup.Lookup { return nil })
+	return preset(nil, func() []lookup.Lookup { return nil })
 }
 
-func preset(relayURL string, lookups func() []lookup.Lookup) Option {
+func preset(relays []string, lookups func() []lookup.Lookup) Option {
 	return func(c *config) {
-		c.relayURL = relayURL
+		c.relays = relays
+		c.fallbackRelays = nil
 		c.lookups = lookups()
 	}
 }
 
-// WithRelay sets the relay this endpoint stays connected to, where others can
-// reach it. The URL follows the same rules as in RelayOnly.
+// WithRelay sets the relays where others can reach this endpoint, replacing
+// any set before. The endpoint stays connected to all of them, up to four, so
+// it can still be reached while some are down. Dialers try them in order.
 //
-// If the endpoint listens and has lookups, the relay's URL is published for
-// anyone who knows the endpoint's key.
-func WithRelay(url string) Option {
-	return func(c *config) { c.relayURL = url }
+// URLs must be https. "https://relay.example.com" is enough: the /relay path
+// is added if there is none. Bind fails if none of them is a working silk
+// relay.
+//
+// If the endpoint listens and has lookups, the URLs are published for anyone
+// who knows the endpoint's key.
+func WithRelay(urls ...string) Option {
+	return func(c *config) { c.relays = urls }
 }
 
 // WithLookup adds ways of finding peers. The endpoint closes them when it

@@ -70,6 +70,10 @@ const (
 	// endpoint can make them. The local network answers well within it.
 	relayDelay = 250 * time.Millisecond
 
+	// relayPatience is how long to wait for one relay before also trying
+	// the next. If a relay fails, the next one is tried immediately.
+	relayPatience = time.Second
+
 	// addrDelay separates attempts to reach several addresses of one peer,
 	// so that usually only the first one that works is used.
 	addrDelay = 100 * time.Millisecond
@@ -86,8 +90,8 @@ const (
 type Endpoint struct {
 	key       key.Key
 	cert      tls.Certificate
-	home      string // canonical URL of the home relay, or empty
 	lookups   []lookup.Lookup
+	fallback  []string // canonical URLs of relays to use if we listen
 	log       *slog.Logger
 	packets   *packetConn
 	transport *quic.Transport // through relays, using packets
@@ -99,6 +103,7 @@ type Endpoint struct {
 	closeOnce  sync.Once
 
 	mu        sync.Mutex // guards the fields below
+	home      []string   // canonical URLs of our relays
 	closed    error      // why the endpoint closed, nil while open
 	accepting bool       // the accept loop was started
 	listeners map[string]*Listener
@@ -112,9 +117,9 @@ type attempt struct {
 	cancel context.CancelCauseFunc
 }
 
-// Bind creates an endpoint and connects it to its relay, if it has one. ctx
-// only limits how long that takes. If the relay is lost later, the endpoint
-// reconnects.
+// Bind creates an endpoint and connects it to its relays, if it has any,
+// returning as soon as one works. ctx only limits how long that takes. The
+// endpoint keeps trying the others, and reconnects to any it loses.
 func Bind(ctx context.Context, opts ...Option) (*Endpoint, error) {
 	cfg := config{logger: slog.Default()}
 	Default()(&cfg)
@@ -132,7 +137,7 @@ func Bind(ctx context.Context, opts ...Option) (*Endpoint, error) {
 }
 
 func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
-	if cfg.relayURL == "" && len(cfg.lookups) == 0 {
+	if len(cfg.relays) == 0 && len(cfg.lookups) == 0 {
 		return nil, ErrNoRelay
 	}
 	if cfg.key == nil {
@@ -157,16 +162,18 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 	if e.cert, err = newCertificate(e.key); err != nil {
 		return nil, err
 	}
-	if cfg.relayURL != "" {
-		u, err := relay.ParseURL(cfg.relayURL)
-		if err != nil {
+	home, err := parseRelays(cfg.relays)
+	if err != nil {
+		return nil, err
+	}
+	if len(home) == 0 {
+		if e.fallback, err = parseRelays(cfg.fallbackRelays); err != nil {
 			return nil, err
 		}
-		e.home = u.String()
 	}
 
 	e.ctx, e.cancel = context.WithCancelCause(context.Background())
-	e.packets = newPacketConn(e.key, cfg.transport(), e.peerGone, func(err error) {
+	e.packets = newPacketConn(e.key, cfg.transport(), e.log, e.peerGone, func(err error) {
 		e.close(fmt.Errorf("silk: endpoint closed: %w", err))
 	})
 	e.transport = &quic.Transport{Conn: e.packets}
@@ -177,14 +184,43 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 		}
 		e.direct = &quic.Transport{Conn: udp}
 	}
-	if e.home != "" {
-		if _, err := e.packets.acquire(ctx, e.home, true); err != nil {
+	if len(home) > 0 {
+		if err := e.packets.waitHome(ctx, e.addHome(home)); err != nil {
 			e.lookups = nil // Bind closes them
 			e.close(err)
 			return nil, err
 		}
 	}
 	return e, nil
+}
+
+// parseRelays returns the canonical form of the URLs, without repetitions.
+func parseRelays(urls []string) ([]string, error) {
+	var out []string
+	for _, raw := range urls {
+		u, err := relay.ParseURL(raw)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, u.String()) {
+			out = append(out, u.String())
+		}
+	}
+	if len(out) > lookup.MaxRelays {
+		return nil, fmt.Errorf("silk: %d relays configured, the limit is %d", len(out), lookup.MaxRelays)
+	}
+	return out, nil
+}
+
+// addHome makes the given relays ours and starts connecting to them. The
+// caller must hold e.mu, unless nothing else can be using e yet.
+func (e *Endpoint) addHome(urls []string) []*link {
+	e.home = urls
+	var links []*link
+	for _, url := range urls {
+		links = append(links, e.packets.addHome(url))
+	}
+	return links
 }
 
 func isLocal(l lookup.Lookup) bool {
@@ -199,7 +235,7 @@ func (e *Endpoint) Key() key.PublicKey { return e.key.Public() }
 // listening for the same protocol.
 //
 // It tries every way of reaching the peer that it knows or finds: directly on
-// the local network, through this endpoint's own relay, and through the relay
+// the local network, through this endpoint's own relays, and through the ones
 // the peer is on. The first that works is used, preferring direct ones.
 func (e *Endpoint) Dial(ctx context.Context, peer key.PublicKey, protocol string) (*Conn, error) {
 	if err := checkProtocol(protocol); err != nil {
@@ -268,20 +304,35 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 		}(running)
 	}()
 
-	tryRelay := func(url string) {
-		var delay time.Duration
-		if e.direct != nil {
-			delay = relayDelay - time.Since(start)
-		}
-		try(peerAddr{peer, url}, delay)
+	// Relays are tried one after another, see relayPatience.
+	var (
+		relays    []string         // still to be tried
+		nextRelay <-chan time.Time // when to try the next, nil if none is due
+		earliest  = start
+	)
+	if e.direct != nil {
+		earliest = start.Add(relayDelay)
 	}
-	if e.home != "" {
-		tryRelay(e.home)
+	addRelay := func(url string) {
+		if tried[url] {
+			return
+		}
+		tried[url] = true
+		relays = append(relays, url)
+		if nextRelay == nil {
+			nextRelay = time.After(time.Until(earliest))
+		}
+	}
+	e.mu.Lock()
+	home := e.home
+	e.mu.Unlock()
+	for _, url := range home {
+		addRelay(url)
 	}
 
 	var errs dialErrors
 	found := e.resolve(ctx, peer)
-	for found != nil || running > 0 {
+	for found != nil || running > 0 || len(relays) > 0 {
 		select {
 		case r, ok := <-found:
 			if !ok {
@@ -297,13 +348,21 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 					try(net.UDPAddrFromAddrPort(a), time.Duration(i)*addrDelay)
 				}
 			}
-			if r.info.Relay != "" {
-				u, err := relay.ParseURL(r.info.Relay)
+			for _, raw := range r.info.Relays[:min(len(r.info.Relays), lookup.MaxRelays)] {
+				u, err := relay.ParseURL(raw)
 				if err != nil {
 					errs.lookup = append(errs.lookup, fmt.Errorf("peer published a bad relay: %w", err))
 					continue
 				}
-				tryRelay(u.String())
+				addRelay(u.String())
+			}
+
+		case <-nextRelay:
+			nextRelay = nil
+			if len(relays) > 0 {
+				try(peerAddr{peer, relays[0]}, 0)
+				relays = relays[1:]
+				nextRelay = time.After(relayPatience)
 			}
 
 		case o := <-outcomes:
@@ -321,6 +380,9 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 				return nil, o.err
 			}
 			errs.attempts = append(errs.attempts, o.err)
+			if relayed && len(relays) > 0 {
+				nextRelay = time.After(time.Until(earliest))
+			}
 		}
 	}
 	return nil, errs.best()
@@ -385,7 +447,7 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 
 	if ok {
 		var err error
-		if release, err = e.packets.acquire(ctx, relayed.relay, false); err != nil {
+		if release, err = e.packets.acquire(ctx, relayed.relay); err != nil {
 			return nil, err
 		}
 		a := &attempt{relayed, cancel}
@@ -424,12 +486,19 @@ func (e *Endpoint) newConn(qc *quic.Conn, remote key.PublicKey, protocol string)
 
 // publish keeps this endpoint's record available through one lookup.
 func (e *Endpoint) publish(l lookup.Lookup) {
-	info := lookup.Info{Relay: e.home}
+	e.mu.Lock()
+	info := lookup.Info{Relays: e.home}
+	e.mu.Unlock()
 	if isLocal(l) {
 		port := e.direct.Conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
 		info.Addrs = []netip.AddrPort{netip.AddrPortFrom(netip.IPv6Unspecified(), port)}
-	} else if e.home == "" {
-		return // there is nothing others could use
+	} else {
+		// Without a relay that works, others couldn't use the record.
+		select {
+		case <-e.packets.online:
+		case <-e.ctx.Done():
+			return
+		}
 	}
 	for {
 		ctx, cancel := context.WithTimeout(e.ctx, publishTimeout)
@@ -472,11 +541,11 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 	if err := checkProtocol(protocol); err != nil {
 		return nil, err
 	}
-	if e.home == "" && e.direct == nil {
-		return nil, ErrNoRelay // nobody could reach us
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if len(e.home) == 0 && len(e.fallback) == 0 && e.direct == nil {
+		return nil, ErrNoRelay // nobody could reach us
+	}
 	if e.closed != nil {
 		return nil, e.closed
 	}
@@ -496,6 +565,9 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 			go e.acceptLoop(ql)
 		}
 		e.accepting = true
+		if len(e.home) == 0 {
+			e.addHome(e.fallback) // in the background, as they may be down
+		}
 		for _, l := range e.lookups {
 			e.background.Go(func() { e.publish(l) })
 		}

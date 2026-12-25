@@ -16,8 +16,8 @@ func TestMDNSMessages(t *testing.T) {
 	v6 := netip.MustParseAddr("2001:db8::5")
 	local := func() []netip.Addr { return []netip.Addr{lan, v6} }
 	published := map[string]Info{mdnsName(peer): {
-		Relay: testInfo.Relay,
-		Addrs: []netip.AddrPort{netip.MustParseAddrPort("[::]:4000"), netip.MustParseAddrPort("10.0.0.1:5000")},
+		Relays: testInfo.Relays,
+		Addrs:  []netip.AddrPort{netip.MustParseAddrPort("[::]:4000"), netip.MustParseAddrPort("10.0.0.1:5000")},
 	}}
 
 	query, err := mdnsQuery(7, peer)
@@ -30,7 +30,7 @@ func TestMDNSMessages(t *testing.T) {
 		t.Fatal("the answer was not understood")
 	}
 	want := []netip.AddrPort{netip.AddrPortFrom(lan, 4000), netip.AddrPortFrom(v6, 4000), netip.MustParseAddrPort("10.0.0.1:5000")}
-	if info.Relay != testInfo.Relay || !slices.Equal(info.Addrs, want) {
+	if !slices.Equal(info.Relays, testInfo.Relays) || !slices.Equal(info.Addrs, want) {
 		t.Fatalf("got %+v", info)
 	}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -59,8 +60,12 @@ type packet struct {
 type packetConn struct {
 	local     key.Key
 	transport http.RoundTripper
+	log       *slog.Logger
 	onGone    func(peerAddr) // a packet could not be delivered
-	onFatal   func(error)    // the home relay can't be used anymore
+	onFatal   func(error)    // a home relay can't be used anymore
+
+	online     chan struct{} // closed once any home relay was reached
+	onlineOnce sync.Once
 
 	recv   chan packet
 	ctx    context.Context // ends when closed
@@ -74,9 +79,9 @@ type packetConn struct {
 
 // link is a connection to one relay, which reconnects when lost.
 //
-// The home relay is the one the user configured. It stays connected, and
-// other peers reach us there by our public key. Links to any other relay
-// exist only while something uses them.
+// Home relays are our own. We stay connected to all of them, so that other
+// peers can reach us by our public key on any, and losing one changes
+// nothing. Links to any other relay exist only while something uses them.
 type link struct {
 	url  string
 	home bool
@@ -94,10 +99,12 @@ type link struct {
 	idle   *time.Timer
 }
 
-func newPacketConn(local key.Key, transport http.RoundTripper, onGone func(peerAddr), onFatal func(error)) *packetConn {
+func newPacketConn(local key.Key, transport http.RoundTripper, log *slog.Logger, onGone func(peerAddr), onFatal func(error)) *packetConn {
 	c := &packetConn{
 		local:     local,
 		transport: transport,
+		log:       log,
+		online:    make(chan struct{}),
 		onGone:    onGone,
 		onFatal:   onFatal,
 		recv:      make(chan packet, 256),
@@ -108,9 +115,44 @@ func newPacketConn(local key.Key, transport http.RoundTripper, onGone func(peerA
 	return c
 }
 
+// addHome starts staying connected to a home relay.
+func (c *packetConn) addHome(url string) *link {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.newLink(url, c.local, true)
+}
+
+// newLink adds a link and starts connecting it. The caller must hold c.mu.
+func (c *packetConn) newLink(url string, k key.Key, home bool) *link {
+	l := &link{url: url, home: home, key: k, ready: make(chan struct{})}
+	l.ctx, l.cancel = context.WithCancel(c.ctx)
+	c.links[url] = l
+	go c.run(l)
+	return l
+}
+
+// waitHome waits until one of the home links works, or all of them failed.
+func (c *packetConn) waitHome(ctx context.Context, links []*link) error {
+	var errs []error
+	for _, l := range links {
+		select {
+		case <-c.online:
+			return nil
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-l.ready:
+			if l.err == nil {
+				return nil
+			}
+			errs = append(errs, l.err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // acquire makes sure there is a link to a relay, connecting if needed. The
 // caller must call release, once, when it no longer needs the link.
-func (c *packetConn) acquire(ctx context.Context, url string, home bool) (release func(), err error) {
+func (c *packetConn) acquire(ctx context.Context, url string) (release func(), err error) {
 	c.mu.Lock()
 	if c.ctx.Err() != nil {
 		c.mu.Unlock()
@@ -118,21 +160,15 @@ func (c *packetConn) acquire(ctx context.Context, url string, home bool) (releas
 	}
 	l := c.links[url]
 	if l == nil {
-		l = &link{url: url, home: home, key: c.local, ready: make(chan struct{})}
-		if !home {
-			// Never use our real key on a relay chosen by someone else. It
-			// could pass our login on to our home relay and take our place
-			// there. A random key is worthless to it, and tells it nothing.
-			k, err := key.Generate()
-			if err != nil {
-				c.mu.Unlock()
-				return nil, err
-			}
-			l.key = k
+		// Never use our real key on a relay chosen by someone else. It
+		// could pass our login on to our home relay and take our place
+		// there. A random key is worthless to it, and tells it nothing.
+		k, err := key.Generate()
+		if err != nil {
+			c.mu.Unlock()
+			return nil, err
 		}
-		l.ctx, l.cancel = context.WithCancel(c.ctx)
-		c.links[url] = l
-		go c.run(l)
+		l = c.newLink(url, k, false)
 	}
 	l.users++
 	if l.idle != nil {
@@ -143,7 +179,7 @@ func (c *packetConn) acquire(ctx context.Context, url string, home bool) (releas
 
 	select {
 	case <-l.ready:
-		if l.err != nil {
+		if l.err != nil && !l.home {
 			return nil, l.err // run already discarded the link
 		}
 		return func() { c.release(l) }, nil
@@ -194,6 +230,9 @@ func (c *packetConn) setClient(l *link, client *relay.Client) bool {
 	ended := l.ctx.Err() != nil
 	if !ended {
 		l.client = client
+		if client != nil && l.home {
+			c.onlineOnce.Do(func() { close(c.online) })
+		}
 	}
 	c.mu.Unlock()
 	if ended && client != nil {
@@ -209,13 +248,13 @@ func (c *packetConn) connect(l *link) (*relay.Client, error) {
 }
 
 // run connects a link and receives its packets until it ends, reconnecting
-// when needed. Only the first attempt to connect can fail for good.
+// when needed. If the first attempt fails, only home links keep trying.
 func (c *packetConn) run(l *link) {
 	client, err := c.connect(l)
 	if err == nil && !c.setClient(l, client) {
 		err = net.ErrClosed
 	}
-	if err != nil {
+	if err != nil && (!l.home || l.ctx.Err() != nil) {
 		c.mu.Lock()
 		if c.links[l.url] == l {
 			c.drop(l)
@@ -225,7 +264,14 @@ func (c *packetConn) run(l *link) {
 		close(l.ready)
 		return
 	}
+	l.err = err
 	close(l.ready)
+	if err != nil {
+		c.log.Warn("silk: can't connect to relay, will keep trying", "relay", l.url, "err", err)
+		if client = c.reconnect(l); client == nil {
+			return
+		}
+	}
 
 	for {
 		err := c.receive(l, client)

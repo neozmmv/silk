@@ -2,7 +2,7 @@
 // public key.
 //
 // DHT and Pkarr work across the internet. A peer publishes a small record
-// signed with its key, saying which relay it is connected to. Whoever stores
+// signed with its key, saying which relays it is connected to. Whoever stores
 // or delivers the record can't change it. Both use the pkarr format
 // (https://pkarr.org), so they read and write the same records by different
 // routes.
@@ -21,12 +21,15 @@ import (
 // ErrNotFound is returned by Resolve when no record exists for a key.
 var ErrNotFound = errors.New("lookup: no record found")
 
+// MaxRelays is how many relays a peer can publish.
+const MaxRelays = 4
+
 // Info is what a peer publishes about itself. Anyone who knows the peer's
 // public key can read it.
 type Info struct {
-	// Relay is the https URL of the relay the peer is connected to, or
-	// empty if it has none.
-	Relay string
+	// Relays are the https URLs of the relays the peer uses, at most
+	// MaxRelays, in the order others should try them.
+	Relays []string
 
 	// Addrs are UDP addresses where the peer can be reached directly. When
 	// publishing, an unspecified IP such as 0.0.0.0 stands for all of this

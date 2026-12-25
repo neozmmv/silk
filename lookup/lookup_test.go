@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -19,7 +20,7 @@ import (
 	"github.com/neozmmv/silk/key"
 )
 
-var testInfo = Info{Relay: "https://relay.example.com/relay"}
+var testInfo = Info{Relays: []string{"https://a.example.com/relay", "https://b.example.com/relay"}}
 
 func testContext(t *testing.T) context.Context {
 	t.Helper()
@@ -62,7 +63,7 @@ func TestRecordRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := r.open(k.Public())
-	if err != nil || got.Relay != testInfo.Relay {
+	if err != nil || !slices.Equal(got.Relays, testInfo.Relays) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if _, err := r.open(newKey(t).Public()); !errors.Is(err, errInvalidRecord) {
@@ -101,11 +102,25 @@ func TestRecordTimestampAlwaysGrows(t *testing.T) {
 	}
 }
 
-func TestRecordInvalidRelay(t *testing.T) {
-	for _, url := range []string{"", "https://" + strings.Repeat("a", 300)} {
-		if _, err := newRecord(newKey(t), Info{Relay: url}, 0); err == nil {
-			t.Errorf("a %d-byte URL was accepted", len(url))
+func TestRecordInvalidRelays(t *testing.T) {
+	const url = "https://relay.example.com/relay"
+	for name, relays := range map[string][]string{
+		"none":     nil,
+		"empty":    {""},
+		"too long": {"https://" + strings.Repeat("a", 300)},
+		"too many": {url, url, url, url, url},
+	} {
+		if _, err := newRecord(newKey(t), Info{Relays: relays}, 0); err == nil {
+			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The longest allowed relays must still fit in one DHT item.
+func TestLargestRecordFits(t *testing.T) {
+	url := "https://" + strings.Repeat("a", 200)
+	if _, err := newRecord(newKey(t), Info{Relays: []string{url, url, url, url}}, 0); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -161,7 +176,7 @@ func TestPkarr(t *testing.T) {
 	if err := p.Publish(ctx, k, testInfo); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := p.Resolve(ctx, k.Public()); err != nil || got.Relay != testInfo.Relay {
+	if got, err := p.Resolve(ctx, k.Public()); err != nil || !slices.Equal(got.Relays, testInfo.Relays) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if _, err := p.Resolve(ctx, newKey(t).Public()); !errors.Is(err, ErrNotFound) {
@@ -236,15 +251,15 @@ func TestDHT(t *testing.T) {
 	// A separate instance, so nothing can come from local memory.
 	resolver := DHT(nodes...)
 	defer resolver.Close()
-	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got.Relay != testInfo.Relay {
+	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || !slices.Equal(got.Relays, testInfo.Relays) {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 
-	updated := Info{Relay: "https://other.example.com/relay"}
+	updated := Info{Relays: []string{"https://other.example.com/relay"}}
 	if err := publisher.Publish(ctx, k, updated); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got.Relay != updated.Relay {
+	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || !slices.Equal(got.Relays, updated.Relays) {
 		t.Fatalf("after update: got %+v, %v", got, err)
 	}
 
