@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,6 +44,7 @@ var (
 const (
 	codeOK      quic.ApplicationErrorCode = 0
 	codeRefused quic.ApplicationErrorCode = 1
+	codeUnused  quic.ApplicationErrorCode = 2 // another path was faster
 )
 
 // tlsNoProtocol is the QUIC error for TLS alert 120, no_application_protocol.
@@ -58,9 +61,18 @@ var quicConfig = &quic.Config{
 }
 
 const (
-	// attemptTimeout bounds trying to reach a peer through one relay when
-	// there may be others to try.
-	attemptTimeout = 10 * time.Second
+	// relayTimeout and directTimeout bound trying to reach a peer in one
+	// way, since there may be others.
+	relayTimeout  = 10 * time.Second
+	directTimeout = 5 * time.Second
+
+	// relayDelay gives direct connections a head start over relays, if the
+	// endpoint can make them. The local network answers well within it.
+	relayDelay = 250 * time.Millisecond
+
+	// addrDelay separates attempts to reach several addresses of one peer,
+	// so that usually only the first one that works is used.
+	addrDelay = 100 * time.Millisecond
 
 	// The DHT drops records after two hours, so they are published again
 	// every hour. Failures are retried sooner.
@@ -78,7 +90,8 @@ type Endpoint struct {
 	lookups   []lookup.Lookup
 	log       *slog.Logger
 	packets   *packetConn
-	transport *quic.Transport
+	transport *quic.Transport // through relays, using packets
+	direct    *quic.Transport // straight to other peers, or nil
 
 	ctx        context.Context // ends when closing begins
 	cancel     context.CancelCauseFunc
@@ -157,14 +170,26 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 		e.close(fmt.Errorf("silk: endpoint closed: %w", err))
 	})
 	e.transport = &quic.Transport{Conn: e.packets}
+	if slices.ContainsFunc(e.lookups, isLocal) {
+		udp, err := net.ListenUDP("udp", nil)
+		if err != nil {
+			return nil, fmt.Errorf("silk: open UDP socket: %w", err)
+		}
+		e.direct = &quic.Transport{Conn: udp}
+	}
 	if e.home != "" {
 		if _, err := e.packets.acquire(ctx, e.home, true); err != nil {
-			e.cancel(err)
-			e.packets.Close()
+			e.lookups = nil // Bind closes them
+			e.close(err)
 			return nil, err
 		}
 	}
 	return e, nil
+}
+
+func isLocal(l lookup.Lookup) bool {
+	_, ok := l.(lookup.Local)
+	return ok
 }
 
 // Key returns the endpoint's public key, which other peers dial.
@@ -173,8 +198,9 @@ func (e *Endpoint) Key() key.PublicKey { return e.key.Public() }
 // Dial connects to the peer that owns the given public key. The peer must be
 // listening for the same protocol.
 //
-// It first tries this endpoint's own relay, if any, and then the relays that
-// the lookups say the peer is on.
+// It tries every way of reaching the peer that it knows or finds: directly on
+// the local network, through this endpoint's own relay, and through the relay
+// the peer is on. The first that works is used, preferring direct ones.
 func (e *Endpoint) Dial(ctx context.Context, peer key.PublicKey, protocol string) (*Conn, error) {
 	if err := checkProtocol(protocol); err != nil {
 		return nil, err
@@ -197,50 +223,127 @@ func (e *Endpoint) Dial(ctx context.Context, peer key.PublicKey, protocol string
 	return conn, nil
 }
 
+// outcome is how one way of reaching a peer went.
+type outcome struct {
+	conn *Conn
+	err  error
+	addr net.Addr
+}
+
 func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string) (*Conn, error) {
-	// Start looking now, so no time is lost if our own relay doesn't work.
-	found := e.resolve(ctx, peer)
+	ctx, cancel := context.WithCancel(ctx) // stops the slower attempts
+	defer cancel()
 
-	var lastErr error
+	start := time.Now()
+	outcomes := make(chan outcome)
+	running := 0
 	tried := make(map[string]bool)
-	try := func(url string) (_ *Conn, done bool) {
-		tried[url] = true
-		conn, err := e.dialVia(ctx, peerAddr{peer, url}, protocol)
-		lastErr = err
-		if err == nil {
-			return conn, true
+	try := func(addr net.Addr, delay time.Duration) {
+		if tried[addr.String()] {
+			return
 		}
-		// The peer itself refused, so other relays would not help.
-		return nil, errors.Is(err, ErrProtocolRefused) || ctx.Err() != nil
+		tried[addr.String()] = true
+		running++
+		go func() {
+			var o outcome
+			select {
+			case <-time.After(delay):
+				o.conn, o.err = e.dialAddr(ctx, addr, peer, protocol)
+			case <-ctx.Done():
+				o.err = ctx.Err()
+			}
+			o.addr = addr
+			outcomes <- o
+		}()
+	}
+	// Whatever is still running when we return must be read, and closed if
+	// it worked after all.
+	defer func() {
+		go func(running int) {
+			for range running {
+				if o := <-outcomes; o.conn != nil {
+					o.conn.quic.CloseWithError(codeUnused, "")
+				}
+			}
+		}(running)
+	}()
+
+	tryRelay := func(url string) {
+		var delay time.Duration
+		if e.direct != nil {
+			delay = relayDelay - time.Since(start)
+		}
+		try(peerAddr{peer, url}, delay)
+	}
+	if e.home != "" {
+		tryRelay(e.home)
 	}
 
-	if e.home != "" {
-		if conn, done := try(e.home); done {
-			return conn, lastErr
+	var errs dialErrors
+	found := e.resolve(ctx, peer)
+	for found != nil || running > 0 {
+		select {
+		case r, ok := <-found:
+			if !ok {
+				found = nil // never ready again
+				continue
+			}
+			if r.err != nil {
+				errs.lookup = append(errs.lookup, r.err)
+				continue
+			}
+			if e.direct != nil {
+				for i, a := range r.info.Addrs {
+					try(net.UDPAddrFromAddrPort(a), time.Duration(i)*addrDelay)
+				}
+			}
+			if r.info.Relay != "" {
+				u, err := relay.ParseURL(r.info.Relay)
+				if err != nil {
+					errs.lookup = append(errs.lookup, fmt.Errorf("peer published a bad relay: %w", err))
+					continue
+				}
+				tryRelay(u.String())
+			}
+
+		case o := <-outcomes:
+			running--
+			if o.err == nil {
+				return o.conn, nil
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			_, relayed := o.addr.(peerAddr)
+			if relayed && errors.Is(o.err, ErrProtocolRefused) {
+				// The peer itself refused, so nothing else would help. An
+				// IP address, though, may now belong to another peer.
+				return nil, o.err
+			}
+			errs.attempts = append(errs.attempts, o.err)
 		}
 	}
-	var lookupErrs []error
-	for r := range found {
-		if r.err != nil {
-			lookupErrs = append(lookupErrs, r.err)
-			continue
-		}
-		u, err := relay.ParseURL(r.info.Relay)
-		if err != nil {
-			lookupErrs = append(lookupErrs, fmt.Errorf("peer published a bad relay: %w", err))
-			continue
-		}
-		if tried[u.String()] {
-			continue
-		}
-		if conn, done := try(u.String()); done {
-			return conn, lastErr
+	return nil, errs.best()
+}
+
+// dialErrors collects everything that went wrong in a dial.
+type dialErrors struct {
+	attempts, lookup []error
+}
+
+// best returns the error that says the most about why a dial failed.
+func (d dialErrors) best() error {
+	for _, want := range []error{ErrProtocolRefused, ErrPeerOffline} {
+		for _, err := range d.attempts {
+			if errors.Is(err, want) {
+				return err
+			}
 		}
 	}
-	if lastErr != nil {
-		return nil, lastErr
+	if len(d.attempts) > 0 {
+		return d.attempts[len(d.attempts)-1]
 	}
-	return nil, fmt.Errorf("%w: %w", ErrPeerNotFound, errors.Join(lookupErrs...))
+	return fmt.Errorf("%w: %w", ErrPeerNotFound, errors.Join(d.lookup...))
 }
 
 type resolved struct {
@@ -266,26 +369,37 @@ func (e *Endpoint) resolve(ctx context.Context, peer key.PublicKey) <-chan resol
 	return results
 }
 
-// dialVia connects to a peer through one relay.
-func (e *Endpoint) dialVia(ctx context.Context, addr peerAddr, protocol string) (*Conn, error) {
-	ctx, stop := context.WithTimeout(ctx, attemptTimeout)
+// dialAddr connects to a peer in one way: through a relay if addr is a
+// peerAddr, or else directly.
+func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicKey, protocol string) (*Conn, error) {
+	transport, timeout := e.direct, directTimeout
+	release := func() {}
+	relayed, ok := addr.(peerAddr)
+	if ok {
+		transport, timeout = e.transport, relayTimeout
+	}
+	ctx, stop := context.WithTimeout(ctx, timeout)
 	defer stop()
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 
-	release, err := e.packets.acquire(ctx, addr.relay, false)
-	if err != nil {
-		return nil, err
+	if ok {
+		var err error
+		if release, err = e.packets.acquire(ctx, relayed.relay, false); err != nil {
+			return nil, err
+		}
+		a := &attempt{relayed, cancel}
+		e.mu.Lock()
+		e.attempts[a] = struct{}{}
+		e.mu.Unlock()
+		defer func() {
+			e.mu.Lock()
+			delete(e.attempts, a)
+			e.mu.Unlock()
+		}()
 	}
-	a := &attempt{addr, cancel}
-	e.mu.Lock()
-	e.attempts[a] = struct{}{}
-	e.mu.Unlock()
-	qc, err := e.transport.Dial(ctx, addr, clientTLS(e.cert, addr.key, protocol), quicConfig)
-	e.mu.Lock()
-	delete(e.attempts, a)
-	e.mu.Unlock()
 
+	qc, err := transport.Dial(ctx, addr, clientTLS(e.cert, peer, protocol), quicConfig)
 	if err != nil {
 		release()
 		if ctx.Err() != nil {
@@ -301,14 +415,25 @@ func (e *Endpoint) dialVia(ctx context.Context, addr peerAddr, protocol string) 
 		qc.CloseWithError(codeOK, "")
 		return nil, err
 	}
-	return &Conn{quic: qc, remote: addr.key, protocol: protocol}, nil
+	return e.newConn(qc, peer, protocol), nil
+}
+
+func (e *Endpoint) newConn(qc *quic.Conn, remote key.PublicKey, protocol string) *Conn {
+	return &Conn{quic: qc, local: e.Key(), remote: remote, protocol: protocol}
 }
 
 // publish keeps this endpoint's record available through one lookup.
 func (e *Endpoint) publish(l lookup.Lookup) {
+	info := lookup.Info{Relay: e.home}
+	if isLocal(l) {
+		port := e.direct.Conn.LocalAddr().(*net.UDPAddr).AddrPort().Port()
+		info.Addrs = []netip.AddrPort{netip.AddrPortFrom(netip.IPv6Unspecified(), port)}
+	} else if e.home == "" {
+		return // there is nothing others could use
+	}
 	for {
 		ctx, cancel := context.WithTimeout(e.ctx, publishTimeout)
-		err := l.Publish(ctx, e.key, lookup.Info{Relay: e.home})
+		err := l.Publish(ctx, e.key, info)
 		cancel()
 		wait := publishInterval
 		if err != nil {
@@ -347,8 +472,8 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 	if err := checkProtocol(protocol); err != nil {
 		return nil, err
 	}
-	if e.home == "" {
-		return nil, ErrNoRelay
+	if e.home == "" && e.direct == nil {
+		return nil, ErrNoRelay // nobody could reach us
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -359,12 +484,18 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 		return nil, fmt.Errorf("%w: %q", ErrProtocolInUse, protocol)
 	}
 	if !e.accepting {
-		ql, err := e.transport.Listen(serverTLS(e.cert, e.protocols), quicConfig)
-		if err != nil {
-			return nil, fmt.Errorf("silk: listen: %w", err)
+		transports := []*quic.Transport{e.transport}
+		if e.direct != nil {
+			transports = append(transports, e.direct)
+		}
+		for _, t := range transports {
+			ql, err := t.Listen(serverTLS(e.cert, e.protocols), quicConfig)
+			if err != nil {
+				return nil, fmt.Errorf("silk: listen: %w", err)
+			}
+			go e.acceptLoop(ql)
 		}
 		e.accepting = true
-		go e.acceptLoop(ql)
 		for _, l := range e.lookups {
 			e.background.Go(func() { e.publish(l) })
 		}
@@ -420,7 +551,7 @@ func (e *Endpoint) deliver(qc *quic.Conn) bool {
 		return false
 	}
 	select {
-	case l.backlog <- &Conn{quic: qc, remote: remote, protocol: l.protocol}:
+	case l.backlog <- e.newConn(qc, remote, l.protocol):
 		return true
 	default:
 		return false // the application isn't keeping up
@@ -472,6 +603,10 @@ func (e *Endpoint) close(reason error) {
 		closing.Wait()
 		e.transport.Close()
 		e.packets.Close()
+		if e.direct != nil {
+			e.direct.Close()
+			e.direct.Conn.Close()
+		}
 		e.background.Wait()
 		for _, l := range e.lookups {
 			l.Close()

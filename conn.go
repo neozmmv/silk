@@ -28,13 +28,18 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 		return nil, l.closedError()
 	default:
 	}
-	select {
-	case c := <-l.backlog:
-		return c, nil
-	case <-l.done:
-		return nil, l.closedError()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		select {
+		case c := <-l.backlog:
+			if c.quic.Context().Err() != nil {
+				continue // already over: the dialer found a faster path
+			}
+			return c, nil
+		case <-l.done:
+			return nil, l.closedError()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -81,6 +86,7 @@ func (l *Listener) Close() error {
 // streams: open as many as needed, they don't slow each other down.
 type Conn struct {
 	quic     *quic.Conn
+	local    key.PublicKey
 	remote   key.PublicKey
 	protocol string
 	owned    *Endpoint // closed along with the connection, if set
@@ -91,6 +97,12 @@ func (c *Conn) RemoteKey() key.PublicKey { return c.remote }
 
 // Protocol returns the protocol both sides agreed on.
 func (c *Conn) Protocol() string { return c.protocol }
+
+// Direct reports whether data goes straight to the peer, not through a relay.
+func (c *Conn) Direct() bool {
+	_, relayed := c.quic.RemoteAddr().(peerAddr)
+	return !relayed
+}
 
 // Context ends when the connection does, whichever side closed it.
 func (c *Conn) Context() context.Context { return c.quic.Context() }
@@ -153,7 +165,7 @@ func (s *Stream) Close() error {
 }
 
 // LocalAddr returns this peer's public key as an address.
-func (s *Stream) LocalAddr() net.Addr { return s.conn.quic.LocalAddr() }
+func (s *Stream) LocalAddr() net.Addr { return peerAddr{key: s.conn.local} }
 
 // RemoteAddr returns the other peer's public key as an address.
 func (s *Stream) RemoteAddr() net.Addr { return peerAddr{key: s.conn.remote} }

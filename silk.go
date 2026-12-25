@@ -8,8 +8,9 @@
 //	conn, err := silk.Dial(ctx, peerKey, "myapp/1")
 //
 // The listener publishes which relay it is on, signed with its key, and the
-// dialer finds that through the BitTorrent DHT or pkarr servers. Presets such
-// as DHTOnly and RelayOnly change how peers are found.
+// dialer finds that through the BitTorrent DHT or pkarr servers. Peers on the
+// same local network find each other without any of that, and connect
+// directly. Presets such as LAN and RelayOnly change how peers are found.
 //
 // Connections are QUIC: encrypted end to end, authenticated by the peers'
 // keys, and able to carry many independent streams. A relay only sees who
@@ -54,8 +55,8 @@ func Dial(ctx context.Context, peer key.PublicKey, protocol string, opts ...Opti
 // Listen accepts connections for one protocol. Use WithKey to keep the same
 // public key between runs; without it, every call uses a new random key.
 //
-// It needs a relay, from WithRelay or RelayOnly. With lookups, as in the
-// default preset, others can find the listener some seconds after it starts.
+// Add WithRelay to be reachable from outside the local network. Others can
+// find the listener through the DHT and pkarr some seconds after it starts.
 //
 // Closing the listener also closes the endpoint created for it, including
 // the connections it accepted.

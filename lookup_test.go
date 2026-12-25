@@ -27,9 +27,13 @@ func (m *memory) Publish(_ context.Context, k key.Key, info lookup.Info) error {
 }
 
 func (m *memory) set(pk key.PublicKey, relay string) {
+	m.setInfo(pk, lookup.Info{Relay: relay})
+}
+
+func (m *memory) setInfo(pk key.PublicKey, info lookup.Info) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.records[pk] = lookup.Info{Relay: relay}
+	m.records[pk] = info
 }
 
 func (m *memory) Resolve(_ context.Context, pk key.PublicKey) (lookup.Info, error) {
@@ -253,8 +257,9 @@ func TestPresets(t *testing.T) {
 		relay   string
 		lookups int
 	}{
-		{"Default", apply(Default()), "", 2},
-		{"Default with relay", apply(Default(), WithRelay(url)), url, 2},
+		{"Default", apply(Default()), "", 3},
+		{"LAN", apply(LAN()), "", 1},
+		{"Default with relay", apply(Default(), WithRelay(url)), url, 3},
 		{"DHTOnly", apply(DHTOnly()), "", 1},
 		{"RelayOnly replaces Default", apply(Default(), RelayOnly(url)), url, 0},
 		{"Minimal", apply(Minimal()), "", 0},

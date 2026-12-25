@@ -25,19 +25,26 @@ type config struct {
 // used. The With functions then change one thing each.
 type Option func(*config)
 
-// Default is a preset that finds peers through the DHT and pkarr servers.
+// Default is a preset that finds peers on the local network, and elsewhere
+// through the DHT and pkarr servers.
 //
 // It has no relay of its own, since silk doesn't run a public one. That is
-// enough to dial, because the peer's record says which relay to use. To
-// listen, add WithRelay.
+// enough to dial, because the peer's record says which relay to use. To be
+// reachable from outside the local network, a listener must add WithRelay.
 func Default() Option {
-	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT(), lookup.Pkarr()} })
+	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS(), lookup.DHT(), lookup.Pkarr()} })
 }
 
-// DHTOnly is a preset like Default, but it doesn't use pkarr servers. Finding
-// a peer depends on no particular server, and takes a few seconds.
+// DHTOnly is a preset that finds peers only through the DHT. That depends on
+// no particular server, and takes a few seconds. To listen, add WithRelay.
 func DHTOnly() Option {
 	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT()} })
+}
+
+// LAN is a preset that only reaches peers on the local network, directly. It
+// needs no servers and no internet connection.
+func LAN() Option {
+	return preset("", func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS()} })
 }
 
 // RelayOnly is a preset that reaches peers only through the relay at url,
@@ -97,6 +104,10 @@ func WithLogger(l *slog.Logger) Option {
 
 // DHT finds peers through the BitTorrent DHT. See lookup.DHT.
 func DHT() lookup.Lookup { return lookup.DHT() }
+
+// MDNS finds peers on the local network, and lets the endpoint connect to
+// them directly. See lookup.MDNS.
+func MDNS() lookup.Lookup { return lookup.MDNS() }
 
 // Pkarr finds peers through pkarr servers, by default public ones. See
 // lookup.Pkarr.
