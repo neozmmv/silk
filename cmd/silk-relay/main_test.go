@@ -106,3 +106,35 @@ func TestServe(t *testing.T) {
 		t.Fatal("healthcheck passed after shutdown")
 	}
 }
+
+// A connection that never sends a request must not make shutdown fail.
+func TestShutdownWithUnusedConnection(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := loadConfig(env(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, ln, cfg) }()
+
+	unused, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unused.Close()
+	// Connections are accepted in order, so once this request is answered
+	// the server has accepted the unused one too.
+	if err := healthcheck(ctx, ln.Addr().String()); err != nil {
+		t.Fatal(err)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+}

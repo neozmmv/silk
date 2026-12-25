@@ -32,7 +32,7 @@ import (
 
 const (
 	healthPath      = "/healthz"
-	shutdownTimeout = 5 * time.Second
+	shutdownTimeout = 2 * time.Second
 )
 
 // version is the release name, set at build time with
@@ -148,7 +148,13 @@ func serve(ctx context.Context, ln net.Listener, cfg config) error {
 	relaySrv.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	err := httpSrv.Shutdown(shutdownCtx)
+	if errors.Is(err, context.DeadlineExceeded) {
+		// Shutdown also waits for connections that never sent a request.
+		// All peers are already gone, so it is safe to cut what is left.
+		return httpSrv.Close()
+	}
+	return err
 }
 
 // healthcheck asks the relay on this machine if it is up. The container
