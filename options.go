@@ -15,7 +15,7 @@ import (
 //
 // They are meant for trying silk out and for development. They have limits,
 // and may be slow or unavailable at any time. For anything others depend on,
-// run your own: see the README.
+// run your own: see https://neozmmv.github.io/silk/relay.
 var DefaultRelays = []string{
 	"https://silk1.neozmmv.dev",
 }

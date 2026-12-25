@@ -1,5 +1,6 @@
 # Runs a relay over plain HTTP on this machine only. Point your own reverse
-# proxy at it to add https, which clients require. See the README.
+# proxy at it to add https, which clients require.
+# See https://neozmmv.github.io/silk/relay.
 services:
   relay:
     image: ${SILK_IMAGE:-ghcr.io/neozmmv/silk-relay:latest}
