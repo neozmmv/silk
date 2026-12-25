@@ -166,3 +166,11 @@ The library and the relay image are released together, with the same version.
 In the Actions tab, run **Release** on `master` with a version like `v0.1.0`. It
 runs all checks, publishes the image to `ghcr.io/neozmmv/silk-relay`, and then
 creates the tag that publishes the library.
+
+## License
+
+Licensed under either the [Apache License 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+Unless you say otherwise, any contribution you submit for inclusion in silk is
+licensed under both, without additional terms.
