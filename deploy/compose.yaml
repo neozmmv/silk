@@ -1,0 +1,34 @@
+# Runs a relay with automatic https. See the README.
+services:
+  relay:
+    image: ${SILK_IMAGE:-ghcr.io/neozmmv/silk-relay:latest}
+    build: ..
+    restart: unless-stopped
+    environment:
+      SILK_MAX_CONNS: ${SILK_MAX_CONNS:-}
+      SILK_RATE_LIMIT: ${SILK_RATE_LIMIT:-}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 20s
+
+  # Gets and renews the certificate, and is the only public entry point.
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      relay:
+        condition: service_healthy
+    environment:
+      SILK_DOMAIN: ${SILK_DOMAIN:?set SILK_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:
