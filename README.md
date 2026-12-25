@@ -12,12 +12,13 @@ docker compose up -d
 
 The relay now listens on `127.0.0.1:8080` over plain HTTP. Clients only accept
 https, so point your existing reverse proxy at it. The proxy must handle the
-certificate and allow WebSockets on `/relay`.
+certificate and allow WebSockets on `/relay`. The root page, `/`, shows that
+this is a silk relay and its version.
 
 nginx, inside the `server` block of your https site:
 
 ```nginx
-location = /relay {
+location / {
     proxy_pass http://127.0.0.1:8080;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
@@ -31,7 +32,7 @@ Caddy:
 
 ```
 relay.example.com {
-	reverse_proxy /relay 127.0.0.1:8080
+	reverse_proxy 127.0.0.1:8080
 }
 ```
 
@@ -56,4 +57,8 @@ docker buildx bake                 # this machine's architecture
 docker buildx bake release --push  # amd64 and arm64, pushed to the registry
 ```
 
-Set `IMAGE` and `TAG` to change the image name.
+Set `IMAGE` and `TAG` to change the image name, and `VERSION` to set the version
+shown on the root page, for example `VERSION=v0.1.0 TAG=v0.1.0`.
+
+After updating the code, rebuild a Compose deployment with
+`docker compose up -d --build`.

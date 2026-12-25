@@ -11,10 +11,11 @@ RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
 ARG TARGETOS TARGETARCH
+ARG VERSION=dev
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
-    go build -trimpath -ldflags="-s -w" -o /out/silk-relay ./cmd/silk-relay
+    go build -trimpath -ldflags="-s -w -X main.version=$VERSION" -o /out/silk-relay ./cmd/silk-relay
 
 # Only the static binary and CA certificates, running as a non-root user.
 FROM gcr.io/distroless/static-debian12:nonroot

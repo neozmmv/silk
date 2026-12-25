@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/neozmmv/silk/internal/proto"
 	"github.com/neozmmv/silk/relay"
 )
 
@@ -32,6 +33,10 @@ const (
 	healthPath      = "/healthz"
 	shutdownTimeout = 5 * time.Second
 )
+
+// version is the release name, set at build time with
+// -ldflags "-X main.version=v1.2.3".
+var version = "dev"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -109,6 +114,10 @@ func serve(ctx context.Context, ln net.Listener, cfg config) error {
 	)
 	mux := http.NewServeMux()
 	mux.Handle(relay.Path, relaySrv)
+	// {$} matches only "/" itself, so unknown paths still get a 404.
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "silk relay\nversion: %s\nprotocol: %d\n", version, proto.Version)
+	})
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")
 	})
@@ -116,7 +125,7 @@ func serve(ctx context.Context, ln net.Listener, cfg config) error {
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
-	slog.Info("relay listening", "addr", ln.Addr().String(),
+	slog.Info("relay listening", "version", version, "addr", ln.Addr().String(),
 		"max_conns", cfg.maxConns, "rate_limit", cfg.rateLimit)
 
 	select {
