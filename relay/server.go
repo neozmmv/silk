@@ -49,7 +49,7 @@ const (
 var ErrBadSignature = errors.New("relay: invalid signature")
 
 // Server is a relay. It is an http.Handler: mount it on the route peers
-// connect to, for example http.Handle("/relay", relay.NewServer()).
+// connect to, for example http.Handle(relay.Path, relay.NewServer()).
 type Server struct {
 	log               *slog.Logger
 	maxConns          int
