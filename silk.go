@@ -1,11 +1,15 @@
 // Package silk connects peers by public key instead of by address.
 //
 //	// One peer listens and shares its public key...
-//	ln, err := silk.Listen("myapp/1", silk.RelayOnly("https://relay.example.com"), silk.WithKey(k))
+//	ln, err := silk.Listen("myapp/1", silk.WithRelay("https://relay.example.com"), silk.WithKey(k))
 //	conn, err := ln.Accept(ctx)
 //
-//	// ...and another connects to that key.
-//	conn, err := silk.Dial(ctx, peerKey, "myapp/1", silk.RelayOnly("https://relay.example.com"))
+//	// ...and another connects, knowing only that key.
+//	conn, err := silk.Dial(ctx, peerKey, "myapp/1")
+//
+// The listener publishes which relay it is on, signed with its key, and the
+// dialer finds that through the BitTorrent DHT or pkarr servers. Presets such
+// as DHTOnly and RelayOnly change how peers are found.
 //
 // Connections are QUIC: encrypted end to end, authenticated by the peers'
 // keys, and able to carry many independent streams. A relay only sees who
@@ -49,6 +53,9 @@ func Dial(ctx context.Context, peer key.PublicKey, protocol string, opts ...Opti
 
 // Listen accepts connections for one protocol. Use WithKey to keep the same
 // public key between runs; without it, every call uses a new random key.
+//
+// It needs a relay, from WithRelay or RelayOnly. With lookups, as in the
+// default preset, others can find the listener some seconds after it starts.
 //
 // Closing the listener also closes the endpoint created for it, including
 // the connections it accepted.

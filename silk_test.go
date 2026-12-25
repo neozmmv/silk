@@ -286,7 +286,7 @@ func TestBindErrors(t *testing.T) {
 		opts []Option
 		want error
 	}{
-		{"no relay", nil, ErrNoRelay},
+		{"no relay or lookup", []Option{Minimal()}, ErrNoRelay},
 		{"http relay", []Option{RelayOnly("http://relay.example.com")}, relay.ErrInvalidURL},
 		{"not a relay", []Option{RelayOnly(website.URL), WithRootCAs(pool)}, relay.ErrNotRelay},
 		{"empty key", r.options(WithKey(key.Key{})), key.ErrEmptyKey},

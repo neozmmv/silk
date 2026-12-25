@@ -156,7 +156,7 @@ func (s *Stream) Close() error {
 func (s *Stream) LocalAddr() net.Addr { return s.conn.quic.LocalAddr() }
 
 // RemoteAddr returns the other peer's public key as an address.
-func (s *Stream) RemoteAddr() net.Addr { return peerAddr(s.conn.remote) }
+func (s *Stream) RemoteAddr() net.Addr { return peerAddr{key: s.conn.remote} }
 
 func (s *Stream) SetDeadline(t time.Time) error      { return s.quic.SetDeadline(t) }
 func (s *Stream) SetReadDeadline(t time.Time) error  { return s.quic.SetReadDeadline(t) }

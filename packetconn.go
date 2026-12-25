@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"sync"
 	"time"
@@ -21,129 +22,264 @@ const (
 
 	// relayCloseTimeout is how long closing waits for the relay to answer.
 	relayCloseTimeout = 2 * time.Second
+
+	// linkIdleTimeout is how long an unused link stays open.
+	linkIdleTimeout = 10 * time.Second
 )
 
-// peerAddr is the address of a peer: its public key.
-type peerAddr key.PublicKey
+// peerAddr is the address of a peer: its key on some relay. Two paths to the
+// same peer through different relays are different addresses.
+//
+// The key is only a routing address. TLS decides who a peer really is.
+type peerAddr struct {
+	key   key.PublicKey
+	relay string // canonical URL, empty if it doesn't matter
+}
 
-func (peerAddr) Network() string  { return "silk" }
-func (a peerAddr) String() string { return key.PublicKey(a).String() }
+func (peerAddr) Network() string { return "silk" }
+
+func (a peerAddr) String() string {
+	if a.relay == "" {
+		return a.key.String()
+	}
+	return a.key.String() + "@" + a.relay
+}
 
 type packet struct {
 	from peerAddr
 	data []byte
 }
 
-// packetConn makes a relay look like a UDP socket whose addresses are public
+// packetConn makes relays look like a UDP socket whose addresses are public
 // keys, which is all QUIC needs. QUIC doesn't know how packets travel, so
 // direct paths can be added here later without it noticing.
 //
-// As with UDP, packets can get lost: while the relay is unreachable they are
-// dropped, and QUIC resends them once packetConn has reconnected.
+// As with UDP, packets can get lost: while a relay is unreachable they are
+// dropped, and QUIC resends them once the link has reconnected.
 type packetConn struct {
-	local   peerAddr
-	connect func(context.Context) (*relay.Client, error)
-	onGone  func(key.PublicKey) // a packet could not be delivered
-	onFatal func(error)         // the relay connection can't be recovered
+	local     key.Key
+	transport http.RoundTripper
+	onGone    func(peerAddr) // a packet could not be delivered
+	onFatal   func(error)    // the home relay can't be used anymore
 
 	recv   chan packet
 	ctx    context.Context // ends when closed
 	cancel context.CancelFunc
 
 	mu       sync.Mutex
-	client   *relay.Client // nil while disconnected
-	deadline chan struct{} // closed when the read deadline passes
+	links    map[string]*link // by canonical relay URL
+	deadline chan struct{}    // closed when the read deadline passes
 	timer    *time.Timer
 }
 
-func newPacketConn(local key.PublicKey, connect func(context.Context) (*relay.Client, error), onGone func(key.PublicKey), onFatal func(error)) *packetConn {
+// link is a connection to one relay, which reconnects when lost.
+//
+// The home relay is the one the user configured. It stays connected, and
+// other peers reach us there by our public key. Links to any other relay
+// exist only while something uses them.
+type link struct {
+	url  string
+	home bool
+	key  key.Key // what we authenticate with
+
+	ready chan struct{} // closed once the first attempt to connect ends
+	err   error         // why it failed; read only after ready
+
+	ctx    context.Context // ends when the link is no longer needed
+	cancel context.CancelFunc
+
+	// Guarded by packetConn.mu.
+	client *relay.Client // nil while disconnected
+	users  int
+	idle   *time.Timer
+}
+
+func newPacketConn(local key.Key, transport http.RoundTripper, onGone func(peerAddr), onFatal func(error)) *packetConn {
 	c := &packetConn{
-		local:    peerAddr(local),
-		connect:  connect,
-		onGone:   onGone,
-		onFatal:  onFatal,
-		recv:     make(chan packet, 256),
-		deadline: make(chan struct{}),
+		local:     local,
+		transport: transport,
+		onGone:    onGone,
+		onFatal:   onFatal,
+		recv:      make(chan packet, 256),
+		links:     make(map[string]*link),
+		deadline:  make(chan struct{}),
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	return c
 }
 
-// start begins receiving from an already connected client.
-func (c *packetConn) start(client *relay.Client) {
-	c.setClient(client)
-	go c.run(client)
-}
-
-// setClient reports false, and closes the client, if c was closed.
-func (c *packetConn) setClient(client *relay.Client) bool {
+// acquire makes sure there is a link to a relay, connecting if needed. The
+// caller must call release, once, when it no longer needs the link.
+func (c *packetConn) acquire(ctx context.Context, url string, home bool) (release func(), err error) {
 	c.mu.Lock()
-	closed := c.ctx.Err() != nil
-	if !closed {
-		c.client = client
+	if c.ctx.Err() != nil {
+		c.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	l := c.links[url]
+	if l == nil {
+		l = &link{url: url, home: home, key: c.local, ready: make(chan struct{})}
+		if !home {
+			// Never use our real key on a relay chosen by someone else. It
+			// could pass our login on to our home relay and take our place
+			// there. A random key is worthless to it, and tells it nothing.
+			k, err := key.Generate()
+			if err != nil {
+				c.mu.Unlock()
+				return nil, err
+			}
+			l.key = k
+		}
+		l.ctx, l.cancel = context.WithCancel(c.ctx)
+		c.links[url] = l
+		go c.run(l)
+	}
+	l.users++
+	if l.idle != nil {
+		l.idle.Stop()
+		l.idle = nil
 	}
 	c.mu.Unlock()
-	if closed && client != nil {
-		client.Close()
+
+	select {
+	case <-l.ready:
+		if l.err != nil {
+			return nil, l.err // run already discarded the link
+		}
+		return func() { c.release(l) }, nil
+	case <-ctx.Done():
+		c.release(l)
+		return nil, context.Cause(ctx)
 	}
-	return !closed
 }
 
-// run receives packets until c is closed, reconnecting when needed.
-func (c *packetConn) run(client *relay.Client) {
+// release ends one use of a link. An unused link stays open a little longer,
+// so that final packets get through and it can be reused.
+func (c *packetConn) release(l *link) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.links[l.url] != l {
+		return // already discarded, and maybe replaced by a new link
+	}
+	if l.users--; l.users > 0 || l.home {
+		return
+	}
+	l.idle = time.AfterFunc(linkIdleTimeout, func() {
+		c.mu.Lock()
+		if c.links[l.url] != l || l.users > 0 {
+			c.mu.Unlock()
+			return
+		}
+		client := c.drop(l)
+		c.mu.Unlock()
+		if client != nil {
+			client.Close()
+		}
+	})
+}
+
+// drop forgets a link and returns its client, which the caller must close
+// after unlocking c.mu.
+func (c *packetConn) drop(l *link) *relay.Client {
+	delete(c.links, l.url)
+	l.cancel()
+	client := l.client
+	l.client = nil
+	return client
+}
+
+// setClient reports false, and closes the client, if the link has ended.
+func (c *packetConn) setClient(l *link, client *relay.Client) bool {
+	c.mu.Lock()
+	ended := l.ctx.Err() != nil
+	if !ended {
+		l.client = client
+	}
+	c.mu.Unlock()
+	if ended && client != nil {
+		client.Close()
+	}
+	return !ended
+}
+
+func (c *packetConn) connect(l *link) (*relay.Client, error) {
+	ctx, cancel := context.WithTimeout(l.ctx, connectTimeout)
+	defer cancel()
+	return relay.Connect(ctx, l.url, l.key, c.transport)
+}
+
+// run connects a link and receives its packets until it ends, reconnecting
+// when needed. Only the first attempt to connect can fail for good.
+func (c *packetConn) run(l *link) {
+	client, err := c.connect(l)
+	if err == nil && !c.setClient(l, client) {
+		err = net.ErrClosed
+	}
+	if err != nil {
+		c.mu.Lock()
+		if c.links[l.url] == l {
+			c.drop(l)
+		}
+		c.mu.Unlock()
+		l.err = err
+		close(l.ready)
+		return
+	}
+	close(l.ready)
+
 	for {
-		err := c.receive(client)
-		c.setClient(nil)
-		if c.ctx.Err() != nil {
+		err := c.receive(l, client)
+		c.setClient(l, nil)
+		if l.ctx.Err() != nil {
 			return
 		}
 		client.Close()
-		if errors.Is(err, relay.ErrReplaced) {
+		if l.home && errors.Is(err, relay.ErrReplaced) {
 			// Reconnecting would replace the other endpoint, which would
 			// then replace this one, forever.
 			c.onFatal(err)
 			return
 		}
-		if client = c.reconnect(); client == nil {
+		if client = c.reconnect(l); client == nil {
 			return
 		}
 	}
 }
 
-func (c *packetConn) receive(client *relay.Client) error {
+func (c *packetConn) receive(l *link, client *relay.Client) error {
 	for {
 		m, err := client.Recv()
 		if err != nil {
 			return err
 		}
+		from := peerAddr{m.Peer, l.url}
 		if m.Gone {
-			c.onGone(m.Peer)
+			c.onGone(from)
 			continue
 		}
 		select {
-		case c.recv <- packet{peerAddr(m.Peer), m.Payload}:
-		case <-c.ctx.Done():
-			return c.ctx.Err()
+		case c.recv <- packet{from, m.Payload}:
+		case <-l.ctx.Done():
+			return l.ctx.Err()
 		}
 	}
 }
 
-// reconnect retries, waiting longer each time, and returns nil if c closes.
-func (c *packetConn) reconnect() *relay.Client {
+// reconnect retries, waiting longer each time, until the link ends. It then
+// returns nil.
+func (c *packetConn) reconnect(l *link) *relay.Client {
 	for delay := minReconnectDelay; ; delay = min(delay*2, maxReconnectDelay) {
 		// Randomness keeps peers from all returning to a restarted relay
 		// at the same moment.
 		wait := delay/2 + rand.N(delay/2)
 		select {
-		case <-c.ctx.Done():
+		case <-l.ctx.Done():
 			return nil
 		case <-time.After(wait):
 		}
-		ctx, cancel := context.WithTimeout(c.ctx, connectTimeout)
-		client, err := c.connect(ctx)
-		cancel()
+		client, err := c.connect(l)
 		if err == nil {
-			if !c.setClient(client) {
+			if !c.setClient(l, client) {
 				return nil
 			}
 			return client
@@ -182,10 +318,13 @@ func (c *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.mu.Lock()
-	client := c.client
+	var client *relay.Client
+	if l := c.links[to.relay]; l != nil {
+		client = l.client
+	}
 	c.mu.Unlock()
 	if client != nil {
-		client.Send(key.PublicKey(to), b)
+		client.Send(to.key, b)
 	}
 	return len(b), nil
 }
@@ -193,18 +332,26 @@ func (c *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 func (c *packetConn) Close() error {
 	c.mu.Lock()
 	c.cancel()
-	client := c.client
-	c.client = nil
-	c.mu.Unlock()
-	if client == nil {
-		return nil
+	var clients []*relay.Client
+	for _, l := range c.links {
+		if l.idle != nil {
+			l.idle.Stop()
+		}
+		if client := c.drop(l); client != nil {
+			clients = append(clients, client)
+		}
 	}
+	c.mu.Unlock()
 
-	// Closing properly makes sure the last packets reach the relay, but an
-	// unresponsive relay must not hold us up.
+	// Closing properly makes sure the last packets reach the relays, but an
+	// unresponsive one must not hold us up.
 	done := make(chan struct{})
 	go func() {
-		client.Close()
+		var closing sync.WaitGroup
+		for _, client := range clients {
+			closing.Go(func() { client.Close() })
+		}
+		closing.Wait()
 		close(done)
 	}()
 	select {
@@ -214,7 +361,7 @@ func (c *packetConn) Close() error {
 	return nil
 }
 
-func (c *packetConn) LocalAddr() net.Addr { return c.local }
+func (c *packetConn) LocalAddr() net.Addr { return peerAddr{key: c.local.Public()} }
 
 // SetReadDeadline applies to ReadFrom calls made after it, and wakes up one
 // already waiting if the deadline it is using passes.
