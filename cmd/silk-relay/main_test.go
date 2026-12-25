@@ -24,7 +24,7 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (config{":8080", relay.DefaultMaxConns, relay.DefaultRateLimit}); cfg != want {
+	if want := (config{":7455", relay.DefaultMaxConns, relay.DefaultRateLimit}); cfg != want {
 		t.Errorf("defaults: got %+v, want %+v", cfg, want)
 	}
 

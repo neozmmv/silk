@@ -7,7 +7,7 @@
 // The relay serves plain HTTP and expects a reverse proxy in front of it to
 // add https, which clients require. Settings come from the environment:
 //
-//	SILK_ADDR        listen address (default ":8080")
+//	SILK_ADDR        listen address (default ":7455")
 //	SILK_MAX_CONNS   maximum open connections
 //	SILK_RATE_LIMIT  bytes per second each peer may send
 package main
@@ -83,7 +83,7 @@ type config struct {
 func loadConfig(getenv func(string) string) (config, error) {
 	cfg := config{addr: getenv("SILK_ADDR")}
 	if cfg.addr == "" {
-		cfg.addr = ":8080"
+		cfg.addr = ":7455"
 	}
 	var err error
 	if cfg.maxConns, err = positiveInt(getenv, "SILK_MAX_CONNS", relay.DefaultMaxConns); err != nil {

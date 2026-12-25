@@ -20,6 +20,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 # Only the static binary and CA certificates, running as a non-root user.
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/silk-relay /silk-relay
-EXPOSE 8080
+EXPOSE 7455
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --start-interval=1s CMD ["/silk-relay", "healthcheck"]
 ENTRYPOINT ["/silk-relay"]

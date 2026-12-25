@@ -1,13 +1,14 @@
 # docker buildx bake                 build for this machine
 # docker buildx bake release         build for amd64 and arm64
-# docker buildx bake release --push  build both and push them
+#
+# Local names, so that a build is never mistaken for the published image.
 
 variable "IMAGE" {
-  default = "ghcr.io/neozmmv/silk-relay"
+  default = "silk-relay"
 }
 
 variable "TAG" {
-  default = "latest"
+  default = "local"
 }
 
 # Shown on the relay's root page.

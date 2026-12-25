@@ -44,4 +44,4 @@ jobs:
           SILK_IMAGE: silk-relay:ci
         run: |
           docker compose up -d --wait --wait-timeout 60
-          curl -fsS http://127.0.0.1:8080/ | tee /dev/stderr | grep -q '"service":"silk-relay","version":"ci"'
+          curl -fsS http://127.0.0.1:7455/ | tee /dev/stderr | grep -q '"service":"silk-relay","version":"ci"'

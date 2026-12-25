@@ -5,8 +5,9 @@ services:
     image: ${SILK_IMAGE:-ghcr.io/neozmmv/silk-relay:latest}
     restart: unless-stopped
     ports:
-      - "${SILK_BIND:-127.0.0.1:8080}:8080"
+      - "${SILK_BIND:-127.0.0.1:7455}:7455"
     environment:
+      SILK_ADDR: ":7455"
       SILK_MAX_CONNS: ${SILK_MAX_CONNS:-}
       SILK_RATE_LIMIT: ${SILK_RATE_LIMIT:-}
     read_only: true
