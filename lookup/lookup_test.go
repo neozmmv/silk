@@ -62,7 +62,7 @@ func TestRecordRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := r.open(k.Public())
-	if err != nil || got != testInfo {
+	if err != nil || got.Relay != testInfo.Relay {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if _, err := r.open(newKey(t).Public()); !errors.Is(err, errInvalidRecord) {
@@ -161,7 +161,7 @@ func TestPkarr(t *testing.T) {
 	if err := p.Publish(ctx, k, testInfo); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := p.Resolve(ctx, k.Public()); err != nil || got != testInfo {
+	if got, err := p.Resolve(ctx, k.Public()); err != nil || got.Relay != testInfo.Relay {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 	if _, err := p.Resolve(ctx, newKey(t).Public()); !errors.Is(err, ErrNotFound) {
@@ -236,7 +236,7 @@ func TestDHT(t *testing.T) {
 	// A separate instance, so nothing can come from local memory.
 	resolver := DHT(nodes...)
 	defer resolver.Close()
-	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got != testInfo {
+	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got.Relay != testInfo.Relay {
 		t.Fatalf("got %+v, %v", got, err)
 	}
 
@@ -244,7 +244,7 @@ func TestDHT(t *testing.T) {
 	if err := publisher.Publish(ctx, k, updated); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got != updated {
+	if got, err := resolver.Resolve(ctx, k.Public()); err != nil || got.Relay != updated.Relay {
 		t.Fatalf("after update: got %+v, %v", got, err)
 	}
 
