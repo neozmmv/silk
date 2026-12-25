@@ -45,7 +45,7 @@
 
 <style scoped>
 .diagram { margin: 24px 0; overflow-x: auto; }
-svg { display: block; width: 100%; min-width: 480px; max-width: 640px; margin: 0 auto; }
+svg { display: block; width: 100%; max-width: 640px; margin: 0 auto; }
 .box rect { fill: var(--vp-c-bg-soft); stroke: var(--vp-c-border); }
 .name text { fill: var(--vp-c-text-1); font-size: 16px; font-weight: 600; text-anchor: middle; }
 .label text { fill: var(--vp-c-text-2); font-size: 14px; text-anchor: middle; }
@@ -53,4 +53,10 @@ svg { display: block; width: 100%; min-width: 480px; max-width: 640px; margin: 0
 .line-main { fill: none; stroke: var(--vp-c-brand-1); stroke-width: 2.5; }
 .head { fill: var(--vp-c-text-3); }
 .head-main { fill: var(--vp-c-brand-1); }
+
+/* The drawing shrinks on phones, so its text has to grow. */
+@media (max-width: 639px) {
+  .name text { font-size: 23px; }
+  .label text { font-size: 21px; }
+}
 </style>
