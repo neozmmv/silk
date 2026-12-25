@@ -8,34 +8,34 @@ programs use `@master`, so they are always the ones shown here.
 This sends a file straight to another computer, without uploading it anywhere first.
 
 ```sh
-go install github.com/neozmmv/silk/examples/sendfile@master
+go install github.com/neozmmv/silk/examples/silksend@master
 
 # On your computer
-sendfile send photo.jpg
+silksend send photo.jpg
 
 # On the other one, with the key that was printed
-sendfile get <key> photo.jpg
+silksend get <key> photo.jpg
 ```
 
 Between different networks, tell the sender to use your relay:
-`sendfile -relay https://relay.example.com send photo.jpg`.
+`silksend -relay https://relay.example.com send photo.jpg`.
 
 **The sender** listens, and copies the file to whoever connects. Copying to a peer is
 the same `io.Copy` as for anything else:
 
-<<< ../examples/sendfile/main.go#send{go}
+<<< ../examples/silksend/main.go#send{go}
 
 **The receiver** dials, and copies from the stream to a file. It ends when the sender
 calls `CloseWrite`. If the connection is lost before that, `io.Copy` returns an error,
 so an incomplete file is never mistaken for a complete one:
 
-<<< ../examples/sendfile/main.go#get{go}
+<<< ../examples/silksend/main.go#get{go}
 
 Anyone who has the key can get the file while the program runs. The key is new every
 time, so give it only to the person the file is for. For more control,
 [accept only known peers](#accept-only-known-peers).
 
-[Full program](https://github.com/neozmmv/silk/blob/master/examples/sendfile/main.go)
+[Full program](https://github.com/neozmmv/silk/blob/master/examples/silksend/main.go)
 
 ## Keep the same key
 

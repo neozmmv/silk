@@ -1,7 +1,7 @@
-// Command sendfile sends a file straight to another computer.
+// Command silksend sends a file straight to another computer.
 //
-//	sendfile send photo.jpg            prints a key, and waits
-//	sendfile get <key> photo.jpg       on the other computer
+//	silksend send photo.jpg            prints a key, and waits
+//	silksend get <key> photo.jpg       on the other computer
 //
 // Use -relay to choose the relay of the one that sends.
 package main
@@ -21,7 +21,7 @@ import (
 	"github.com/neozmmv/silk/key"
 )
 
-const protocol = "silk-sendfile/1"
+const protocol = "silksend/1"
 
 func main() {
 	log.SetFlags(0)
@@ -39,7 +39,7 @@ func main() {
 	case len(args) == 3 && args[0] == "get":
 		err = get(args[1], args[2])
 	default:
-		err = errors.New("usage: sendfile send <file> | sendfile get <key> <file>")
+		err = errors.New("usage: silksend send <file> | silksend get <key> <file>")
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -56,7 +56,7 @@ func send(path string, opts ...silk.Option) error {
 		return err
 	}
 	defer ln.Close()
-	fmt.Println("ready: sendfile get", ln.Key(), filepath.Base(path))
+	fmt.Println("ready: silksend get", ln.Key(), filepath.Base(path))
 
 	for {
 		conn, err := ln.Accept(context.Background())

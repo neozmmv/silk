@@ -56,13 +56,13 @@ Or make HTTP requests to a peer:
 This sends a file from one computer to another. On the first one:
 
 ```sh
-go run github.com/neozmmv/silk/examples/sendfile@master send photo.jpg
+go run github.com/neozmmv/silk/examples/silksend@master send photo.jpg
 ```
 
 It prints a key. On the second one, in the same network:
 
 ```sh
-go run github.com/neozmmv/silk/examples/sendfile@master get <key> photo.jpg
+go run github.com/neozmmv/silk/examples/silksend@master get <key> photo.jpg
 ```
 
 The whole program is [explained in the guides](./guides#send-a-file).

@@ -2,12 +2,12 @@
   <div class="terminals">
     <div class="terminal">
       <p>Your computer</p>
-      <pre><b>$</b> sendfile send photo.jpg
-ready: sendfile get <i>jnqxx3qofcz5…</i></pre>
+      <pre><b>$</b> silksend send photo.jpg
+ready: silksend get <i>jnqxx3qofcz5…</i></pre>
     </div>
     <div class="terminal">
       <p>A friend's computer</p>
-      <pre><b>$</b> sendfile get <i>jnqxx3qofcz5…</i> photo.jpg
+      <pre><b>$</b> silksend get <i>jnqxx3qofcz5…</i> photo.jpg
 received 4200000 bytes (direct: true)</pre>
     </div>
   </div>
