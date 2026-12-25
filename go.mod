@@ -38,3 +38,5 @@ require (
 	golang.org/x/sys v0.51.0 // indirect
 	lukechampine.com/blake3 v1.1.6 // indirect
 )
+
+ignore ./docs/node_modules
