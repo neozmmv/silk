@@ -42,6 +42,7 @@ func main() {
 	}
 }
 
+// #region listen
 func listen(opts ...silk.Option) error {
 	k, err := key.LoadOrGenerate("echo.key")
 	if err != nil {
@@ -67,6 +68,9 @@ func listen(opts ...silk.Option) error {
 	}
 }
 
+// #endregion listen
+
+// #region handle
 func handle(conn *silk.Conn) error {
 	stream, err := conn.AcceptStream(context.Background())
 	if err != nil {
@@ -84,6 +88,9 @@ func handle(conn *silk.Conn) error {
 	return nil
 }
 
+// #endregion handle
+
+// #region dial
 func dial(peer, message string) error {
 	pk, err := key.ParsePublicKey(peer)
 	if err != nil {
@@ -113,3 +120,5 @@ func dial(peer, message string) error {
 	fmt.Printf("%s (direct: %v)\n", reply, conn.Direct())
 	return nil
 }
+
+// #endregion dial
