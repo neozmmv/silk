@@ -1,9 +1,10 @@
 // Command echo shows a complete silk connection.
 //
 //	go run ./examples/echo listen https://relay.example.com
-//	go run ./examples/echo dial https://relay.example.com <key> "hello"
+//	go run ./examples/echo dial <key> "hello"
 //
-// The listener keeps its identity in echo.key, so its key stays the same.
+// The dialer finds the listener through the DHT or pkarr servers, which can
+// take some seconds after the listener starts. The listener keeps its identity in echo.key, so its key stays the same.
 package main
 
 import (
@@ -26,10 +27,10 @@ func main() {
 	switch args := os.Args[1:]; {
 	case len(args) == 2 && args[0] == "listen":
 		err = listen(args[1])
-	case len(args) == 4 && args[0] == "dial":
-		err = dial(args[1], args[2], args[3])
+	case len(args) == 3 && args[0] == "dial":
+		err = dial(args[1], args[2])
 	default:
-		log.Fatal("usage: echo listen <relay> | echo dial <relay> <key> <message>")
+		log.Fatal("usage: echo listen <relay> | echo dial <key> <message>")
 	}
 	if err != nil {
 		log.Fatal(err)
@@ -41,7 +42,7 @@ func listen(relay string) error {
 	if err != nil {
 		return err
 	}
-	ln, err := silk.Listen(protocol, silk.RelayOnly(relay), silk.WithKey(k))
+	ln, err := silk.Listen(protocol, silk.WithRelay(relay), silk.WithKey(k))
 	if err != nil {
 		return err
 	}
@@ -78,14 +79,14 @@ func handle(conn *silk.Conn) error {
 	return nil
 }
 
-func dial(relay, peer, message string) error {
+func dial(peer, message string) error {
 	pk, err := key.ParsePublicKey(peer)
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	conn, err := silk.Dial(ctx, pk, protocol, silk.RelayOnly(relay))
+	conn, err := silk.Dial(ctx, pk, protocol)
 	if err != nil {
 		return err
 	}

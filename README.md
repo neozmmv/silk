@@ -1,20 +1,19 @@
 # silk
 
 Connections between peers identified by public key, for Go. Work in progress:
-peers connect through a relay. Finding peers without a shared relay, and
-direct connections, are not implemented yet.
+traffic goes through a relay, direct connections are not implemented yet.
 
 ## Usage
 
 ```go
 // Peer A keeps its key in a file and shares the public part.
 k, err := key.LoadOrGenerate("silk.key")
-ln, err := silk.Listen("myapp/1", silk.RelayOnly("https://relay.example.com"), silk.WithKey(k))
+ln, err := silk.Listen("myapp/1", silk.WithRelay("https://relay.example.com"), silk.WithKey(k))
 conn, err := ln.Accept(ctx)
 stream, err := conn.AcceptStream(ctx)
 
-// Peer B dials A's public key.
-conn, err := silk.Dial(ctx, peerKey, "myapp/1", silk.RelayOnly("https://relay.example.com"))
+// Peer B only needs A's public key.
+conn, err := silk.Dial(ctx, peerKey, "myapp/1")
 stream, err := conn.OpenStream(ctx) // a net.Conn
 ```
 
@@ -23,6 +22,27 @@ who knows a key can dial it, so check `conn.RemoteKey()` if that matters.
 
 Programs that open many connections should create one endpoint with `silk.Bind`
 and use its `Dial` and `Listen` methods.
+
+### Finding peers
+
+A listener publishes the URL of its relay, signed with its key. Presets choose
+where, and go before other options:
+
+| Preset | DHT | pkarr servers | Relay |
+|---|---|---|---|
+| `Default()`, used if none is given | yes | yes | add `WithRelay` to listen |
+| `DHTOnly()` | yes | | add `WithRelay` to listen |
+| `RelayOnly(url)` | | | `url`, which both peers must use |
+| `Minimal()` | | | add `WithRelay`, `WithLookup` |
+
+```go
+ep, err := silk.Bind(ctx, silk.Minimal(),
+    silk.WithLookup(silk.DHT(), silk.Pkarr("https://pkarr.example.com")),
+    silk.WithRelay("https://relay.example.com"))
+```
+
+Anyone who knows a public key can look up its relay. IP addresses are never
+published. `RelayOnly` publishes nothing.
 
 [examples/echo](examples/echo/main.go) is a complete program.
 
