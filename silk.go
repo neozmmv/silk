@@ -10,7 +10,8 @@
 // The listener publishes which relay it is on, signed with its key, and the
 // dialer finds that through the BitTorrent DHT or pkarr servers. Peers on the
 // same local network find each other without any of that, and connect
-// directly. Presets such as LAN and RelayOnly change how peers are found.
+// directly. Others start on a relay and move to a direct path if their routers
+// allow it. Presets such as LAN and RelayOnly change how peers are found.
 //
 // Connections are QUIC: encrypted end to end, authenticated by the peers'
 // keys, and able to carry many independent streams. A relay only sees who

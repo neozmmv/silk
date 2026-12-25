@@ -20,6 +20,13 @@ var DefaultRelays = []string{
 	"https://silk1.neozmmv.dev",
 }
 
+// DefaultSTUNServers tell an endpoint its public address, which is needed for
+// hole punching. They see that address, but not who it wants to talk to.
+var DefaultSTUNServers = []string{
+	"stun.cloudflare.com:3478",
+	"stun.l.google.com:19302",
+}
+
 type config struct {
 	key     *key.Key
 	relays  []string
@@ -28,6 +35,9 @@ type config struct {
 
 	// fallbackRelays are only used to listen, and only if relays is empty.
 	fallbackRelays []string
+
+	punch bool
+	stun  []string
 
 	logger *slog.Logger
 }
@@ -50,13 +60,18 @@ func Default() Option {
 	return func(c *config) {
 		p(c)
 		c.fallbackRelays = DefaultRelays
+		c.punch = true
 	}
 }
 
 // DHTOnly is a preset that finds peers only through the DHT. That depends on
 // no particular server, and takes a few seconds. To listen, add WithRelay.
 func DHTOnly() Option {
-	return preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT()} })
+	p := preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.DHT()} })
+	return func(c *config) {
+		p(c)
+		c.punch = true
+	}
 }
 
 // LAN is a preset that only reaches peers on the local network, directly. It
@@ -65,8 +80,8 @@ func LAN() Option {
 	return preset(nil, func() []lookup.Lookup { return []lookup.Lookup{lookup.MDNS()} })
 }
 
-// RelayOnly is a preset that reaches peers only through the given relays, and
-// publishes nothing. Both peers must have at least one relay in common. The
+// RelayOnly is a preset that reaches peers only through the given relays,
+// never directly, and publishes nothing. Both peers must have at least one relay in common. The
 // URLs follow the same rules as in WithRelay.
 func RelayOnly(urls ...string) Option {
 	return preset(urls, func() []lookup.Lookup { return nil })
@@ -82,6 +97,7 @@ func preset(relays []string, lookups func() []lookup.Lookup) Option {
 	return func(c *config) {
 		c.relays = relays
 		c.fallbackRelays = nil
+		c.punch = false
 		c.lookups = lookups()
 	}
 }
@@ -98,6 +114,23 @@ func preset(relays []string, lookups func() []lookup.Lookup) Option {
 // who knows the endpoint's key.
 func WithRelay(urls ...string) Option {
 	return func(c *config) { c.relays = urls }
+}
+
+// WithHolePunching sets whether connections that start on a relay look for a
+// direct path. The Default and DHTOnly presets turn it on.
+//
+// Both peers must have it on. They then learn each other's IP addresses, and
+// a listener's can be learned by anyone who dials it. Turn it off to hide
+// them behind the relay.
+func WithHolePunching(on bool) Option {
+	return func(c *config) { c.punch = on }
+}
+
+// WithSTUN sets the servers, as host:port, that tell the endpoint its public
+// address, instead of DefaultSTUNServers. With none, hole punching only works
+// if one of the peers doesn't need it, or both are on the same network.
+func WithSTUN(servers ...string) Option {
+	return func(c *config) { c.stun = servers }
 }
 
 // WithLookup adds ways of finding peers. The endpoint closes them when it

@@ -86,6 +86,7 @@ func (l *Listener) Close() error {
 // streams: open as many as needed, they don't slow each other down.
 type Conn struct {
 	quic     *quic.Conn
+	packets  *packetConn
 	local    key.PublicKey
 	remote   key.PublicKey
 	protocol string
@@ -98,10 +99,13 @@ func (c *Conn) RemoteKey() key.PublicKey { return c.remote }
 // Protocol returns the protocol both sides agreed on.
 func (c *Conn) Protocol() string { return c.protocol }
 
-// Direct reports whether data goes straight to the peer, not through a relay.
+// Direct reports whether data currently goes straight to the peer instead of
+// through a relay. This can change at any time: connections usually start on
+// a relay and move to a direct path some moments later, if there is one. They
+// go back to the relay if that path stops working.
 func (c *Conn) Direct() bool {
-	_, relayed := c.quic.RemoteAddr().(peerAddr)
-	return !relayed
+	addr, relayed := c.quic.RemoteAddr().(peerAddr)
+	return !relayed || c.packets.isDirect(addr)
 }
 
 // Context ends when the connection does, whichever side closed it.

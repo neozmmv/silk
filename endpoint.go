@@ -92,6 +92,8 @@ type Endpoint struct {
 	cert      tls.Certificate
 	lookups   []lookup.Lookup
 	fallback  []string // canonical URLs of relays to use if we listen
+	punch     bool     // look for direct paths for relayed connections
+	stun      []string
 	log       *slog.Logger
 	packets   *packetConn
 	transport *quic.Transport // through relays, using packets
@@ -121,7 +123,7 @@ type attempt struct {
 // returning as soon as one works. ctx only limits how long that takes. The
 // endpoint keeps trying the others, and reconnects to any it loses.
 func Bind(ctx context.Context, opts ...Option) (*Endpoint, error) {
-	cfg := config{logger: slog.Default()}
+	cfg := config{logger: slog.Default(), stun: DefaultSTUNServers}
 	Default()(&cfg)
 	for _, opt := range opts {
 		opt(&cfg)
@@ -153,6 +155,8 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 	e := &Endpoint{
 		key:       *cfg.key,
 		lookups:   cfg.lookups,
+		punch:     cfg.punch,
+		stun:      cfg.stun,
 		log:       cfg.logger,
 		listeners: make(map[string]*Listener),
 		conns:     make(map[*quic.Conn]struct{}),
@@ -481,7 +485,7 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 }
 
 func (e *Endpoint) newConn(qc *quic.Conn, remote key.PublicKey, protocol string) *Conn {
-	return &Conn{quic: qc, local: e.Key(), remote: remote, protocol: protocol}
+	return &Conn{quic: qc, packets: e.packets, local: e.Key(), remote: remote, protocol: protocol}
 }
 
 // publish keeps this endpoint's record available through one lookup.
@@ -630,7 +634,8 @@ func (e *Endpoint) deliver(qc *quic.Conn) bool {
 	}
 }
 
-// track remembers a connection until it ends, so close can close it.
+// track remembers a connection until it ends, so close can close it. It also
+// starts looking for a direct path, if the connection goes through a relay.
 func (e *Endpoint) track(qc *quic.Conn) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -638,6 +643,13 @@ func (e *Endpoint) track(qc *quic.Conn) error {
 		return e.closed
 	}
 	e.conns[qc] = struct{}{}
+	if _, relayed := qc.RemoteAddr().(peerAddr); relayed && e.punch {
+		if paths, err := e.packets.openUDP(); err != nil {
+			e.log.Warn("silk: can't look for a direct path", "err", err)
+		} else {
+			e.background.Go(newPuncher(qc, paths, e.stun).run)
+		}
+	}
 	context.AfterFunc(qc.Context(), func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()

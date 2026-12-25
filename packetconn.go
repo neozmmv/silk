@@ -53,7 +53,7 @@ type packet struct {
 
 // packetConn makes relays look like a UDP socket whose addresses are public
 // keys, which is all QUIC needs. QUIC doesn't know how packets travel, so
-// direct paths can be added here later without it noticing.
+// they can move to a direct path (see udpPaths) without it noticing.
 //
 // As with UDP, packets can get lost: while a relay is unreachable they are
 // dropped, and QUIC resends them once the link has reconnected.
@@ -72,6 +72,7 @@ type packetConn struct {
 	cancel context.CancelFunc
 
 	mu       sync.Mutex
+	udp      *udpPaths        // opened when first needed
 	links    map[string]*link // by canonical relay URL
 	deadline chan struct{}    // closed when the read deadline passes
 	timer    *time.Timer
@@ -333,6 +334,40 @@ func (c *packetConn) reconnect(l *link) *relay.Client {
 	}
 }
 
+// openUDP returns the socket for direct paths.
+func (c *packetConn) openUDP() (*udpPaths, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.ctx.Err() != nil {
+		return nil, net.ErrClosed
+	}
+	if c.udp == nil {
+		udp, err := newUDPPaths(func(p packet) {
+			select {
+			case c.recv <- p:
+			case <-c.ctx.Done():
+			}
+		})
+		if err != nil {
+			return nil, err
+		}
+		c.udp = udp
+	}
+	return c.udp, nil
+}
+
+// isDirect reports whether packets to a peer currently avoid the relay.
+func (c *packetConn) isDirect(to peerAddr) bool {
+	c.mu.Lock()
+	udp := c.udp
+	c.mu.Unlock()
+	if udp == nil {
+		return false
+	}
+	_, ok := udp.path(to)
+	return ok
+}
+
 // ReadFrom returns the next packet and the key of the peer that sent it.
 func (c *packetConn) ReadFrom(b []byte) (int, net.Addr, error) {
 	c.mu.Lock()
@@ -364,11 +399,15 @@ func (c *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 		return 0, net.ErrClosed
 	}
 	c.mu.Lock()
+	udp := c.udp
 	var client *relay.Client
 	if l := c.links[to.relay]; l != nil {
 		client = l.client
 	}
 	c.mu.Unlock()
+	if udp != nil && udp.send(b, to) {
+		return len(b), nil
+	}
 	if client != nil {
 		client.Send(to.key, b)
 	}
@@ -378,6 +417,9 @@ func (c *packetConn) WriteTo(b []byte, addr net.Addr) (int, error) {
 func (c *packetConn) Close() error {
 	c.mu.Lock()
 	c.cancel()
+	if c.udp != nil {
+		c.udp.close()
+	}
 	var clients []*relay.Client
 	for _, l := range c.links {
 		if l.idle != nil {
