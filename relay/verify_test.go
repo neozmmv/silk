@@ -38,8 +38,8 @@ func TestParseURL(t *testing.T) {
 	}
 }
 
-// greet returns a WebSocket server that sends one message and hangs up.
-func greet(typ websocket.MessageType, msg []byte) http.HandlerFunc {
+// greetServer returns a WebSocket server that sends one message and hangs up.
+func greetServer(typ websocket.MessageType, msg []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -71,9 +71,9 @@ func TestVerify(t *testing.T) {
 		{"normal website", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("hi")) }), ErrNotRelay},
 		{"not found", http.NotFoundHandler(), ErrNotRelay},
 		{"redirect to a real relay", http.RedirectHandler(relaySrv.URL+Path, http.StatusFound), ErrNotRelay},
-		{"other websocket server", greet(websocket.MessageText, []byte("welcome")), ErrNotRelay},
-		{"wrong first frame", greet(websocket.MessageBinary, pong), ErrNotRelay},
-		{"other version", greet(websocket.MessageBinary, future), ErrVersion},
+		{"other websocket server", greetServer(websocket.MessageText, []byte("welcome")), ErrNotRelay},
+		{"wrong first frame", greetServer(websocket.MessageBinary, pong), ErrNotRelay},
+		{"other version", greetServer(websocket.MessageBinary, future), ErrVersion},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

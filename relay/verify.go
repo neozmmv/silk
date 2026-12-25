@@ -67,12 +67,24 @@ func Verify(ctx context.Context, rawURL string) error {
 }
 
 func verify(ctx context.Context, rawURL string, transport http.RoundTripper) error {
-	u, err := ParseURL(rawURL)
+	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
+	defer cancel()
+	conn, _, err := greet(ctx, rawURL, transport)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, verifyTimeout)
-	defer cancel()
+	conn.CloseNow()
+	return nil
+}
+
+// greet connects to a relay and reads its challenge, which is what proves
+// the server is a silk relay. The caller must close the connection.
+func greet(ctx context.Context, rawURL string, transport http.RoundTripper) (*websocket.Conn, proto.ServerChallenge, error) {
+	var none proto.ServerChallenge
+	u, err := ParseURL(rawURL)
+	if err != nil {
+		return nil, none, err
+	}
 
 	client := &http.Client{
 		Transport: transport,
@@ -85,27 +97,29 @@ func verify(ctx context.Context, rawURL string, transport http.RoundTripper) err
 	if err != nil {
 		switch {
 		case resp == nil: // no HTTP answer at all: DNS, network or TLS
-			return fmt.Errorf("relay: connect to %s: %w", u, err)
+			return nil, none, fmt.Errorf("relay: connect to %s: %w", u, err)
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			// A real relay that is full, or a proxy whose relay is down.
-			return fmt.Errorf("relay: %s is unavailable: %s", u, resp.Status)
+			return nil, none, fmt.Errorf("relay: %s is unavailable: %s", u, resp.Status)
 		default:
-			return fmt.Errorf("%w: %s: %v", ErrNotRelay, u, err)
+			return nil, none, fmt.Errorf("%w: %s: %v", ErrNotRelay, u, err)
 		}
 	}
-	defer conn.CloseNow()
 	conn.SetReadLimit(proto.MaxFrameSize)
 
 	frame, _, err := readFrame(ctx, conn)
 	if err != nil {
-		return fmt.Errorf("%w: %s: %v", ErrNotRelay, u, err)
+		conn.CloseNow()
+		return nil, none, fmt.Errorf("%w: %s: %v", ErrNotRelay, u, err)
 	}
 	challenge, ok := frame.(proto.ServerChallenge)
 	if !ok {
-		return fmt.Errorf("%w: %s: unexpected greeting", ErrNotRelay, u)
+		conn.CloseNow()
+		return nil, none, fmt.Errorf("%w: %s: unexpected greeting", ErrNotRelay, u)
 	}
 	if challenge.Version != proto.Version {
-		return fmt.Errorf("%w: %s uses version %d, want %d", ErrVersion, u, challenge.Version, proto.Version)
+		conn.CloseNow()
+		return nil, none, fmt.Errorf("%w: %s uses version %d, want %d", ErrVersion, u, challenge.Version, proto.Version)
 	}
-	return nil
+	return conn, challenge, nil
 }
