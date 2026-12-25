@@ -1,4 +1,4 @@
-// Command echo shows a complete silk connection.
+// Command echo shows a server that handles many connections.
 //
 //	go run ./examples/echo listen
 //	go run ./examples/echo listen https://relay.example.com
@@ -11,12 +11,11 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
-	"time"
 
 	"github.com/neozmmv/silk"
 	"github.com/neozmmv/silk/key"
@@ -29,9 +28,9 @@ func main() {
 	var err error
 	switch args := os.Args[1:]; {
 	case len(args) == 1 && args[0] == "listen":
-		err = listen(silk.Default())
+		err = listen()
 	case len(args) == 2 && args[0] == "listen":
-		err = listen(silk.Default(), silk.WithRelay(args[1]))
+		err = listen(silk.WithRelay(args[1]))
 	case len(args) == 3 && args[0] == "dial":
 		err = dial(args[1], args[2])
 	default:
@@ -55,58 +54,37 @@ func listen(opts ...silk.Option) error {
 	fmt.Println("listening, my key is", ln.Key())
 
 	for {
-		conn, err := ln.Accept(context.Background())
+		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		go func() {
-			if err := handle(conn); err != nil {
-				log.Printf("%v: %v", conn.RemoteKey(), err)
-			}
-		}()
+		go handle(conn)
 	}
 }
 
-func handle(conn *silk.Conn) error {
-	stream, err := conn.AcceptStream(context.Background())
+func handle(conn net.Conn) {
+	defer conn.Close()
+	n, err := io.Copy(conn, conn)
 	if err != nil {
-		return err
+		log.Printf("%v: %v", conn.RemoteAddr(), err)
+		return
 	}
-	n, err := io.Copy(stream, stream)
-	if err != nil {
-		return err
-	}
-	fmt.Printf("echoed %d bytes to %v\n", n, conn.RemoteKey())
-	stream.Close()
-
-	// The dialer reads last, so it closes the connection, not us.
-	<-conn.Context().Done()
-	return nil
+	fmt.Printf("echoed %d bytes to %v\n", n, conn.RemoteAddr())
 }
 
 func dial(peer, message string) error {
-	pk, err := key.ParsePublicKey(peer)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := silk.Dial(ctx, pk, protocol)
+	conn, err := silk.Dial(peer, protocol)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
 
-	stream, err := conn.OpenStream(ctx)
-	if err != nil {
+	if _, err := io.WriteString(conn, message); err != nil {
 		return err
 	}
-	if _, err := io.WriteString(stream, message); err != nil {
-		return err
-	}
-	stream.CloseWrite() // no more data: the other side reads io.EOF
+	conn.CloseWrite() // no more data: the other side reads io.EOF
 
-	reply, err := io.ReadAll(stream)
+	reply, err := io.ReadAll(conn)
 	if err != nil {
 		return err
 	}

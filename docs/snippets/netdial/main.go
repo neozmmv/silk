@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"os"
 )
 
 func main() {
-	conn, err := net.Dial("tcp", "203.0.113.7:9000")
+	conn, err := net.Dial("tcp", os.Args[1])
 	if err != nil {
 		log.Fatal(err)
 	}
+	defer conn.Close()
 
 	fmt.Fprint(conn, "hello from net!")
-	conn.Close()
 }

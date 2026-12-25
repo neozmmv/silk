@@ -42,7 +42,7 @@ func main() {
 	case len(args) == 1 && args[0] == "id":
 		fmt.Println(k.Public())
 	case len(args) >= 3 && args[0] == "share":
-		// Stopping with Ctrl+C closes the listener, which tells the others.
+		// Stopping with Ctrl+C closes the endpoint, which tells the others.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		if err = share(ctx, k, *relay, args[1], args[2:]); ctx.Err() != nil {
@@ -73,34 +73,38 @@ func share(ctx context.Context, k key.Key, relay, target string, keys []string) 
 	if relay != "" {
 		opts = append(opts, silk.WithRelay(relay))
 	}
-	ln, err := silk.Listen(protocol, opts...)
+	ep, err := silk.Bind(ctx, opts...)
 	if err != nil {
 		return err
 	}
-	defer ln.Close()
+	defer ep.Close()
+	ln, err := ep.ListenSession(protocol)
+	if err != nil {
+		return err
+	}
 	fmt.Println("sharing", target, "as", ln.Key())
 
 	for {
-		conn, err := ln.Accept(ctx)
+		session, err := ln.Accept(ctx)
 		if err != nil {
 			return err
 		}
 		// Anyone who knows our key can connect, so check who it is.
-		if !allowed[conn.RemoteKey()] {
-			log.Println("refused", conn.RemoteKey())
-			conn.Close()
+		if !allowed[session.RemoteKey()] {
+			log.Println("refused", session.RemoteKey())
+			session.Close()
 			continue
 		}
-		go serve(conn, target)
+		go serve(session, target)
 	}
 }
 
 // serve connects each stream to the shared port.
-func serve(conn *silk.Conn, target string) {
+func serve(session *silk.Session, target string) {
 	for {
-		stream, err := conn.AcceptStream(context.Background())
+		stream, err := session.AcceptStream(context.Background())
 		if err != nil {
-			return // the connection ended
+			return // the session ended
 		}
 		go func() {
 			defer stream.Close()
@@ -121,10 +125,6 @@ func serve(conn *silk.Conn, target string) {
 
 // #region connect
 func connect(k key.Key, peer, address string) error {
-	pk, err := key.ParsePublicKey(peer)
-	if err != nil {
-		return err
-	}
 	ep, err := silk.Bind(context.Background(), silk.Default(), silk.WithKey(k))
 	if err != nil {
 		return err
@@ -136,7 +136,7 @@ func connect(k key.Key, peer, address string) error {
 	}
 	fmt.Println("open on", ln.Addr())
 
-	d := &dialer{endpoint: ep, peer: pk}
+	d := &dialer{endpoint: ep, peer: peer}
 	for {
 		tcp, err := ln.Accept()
 		if err != nil {
@@ -159,14 +159,14 @@ func connect(k key.Key, peer, address string) error {
 	}
 }
 
-// dialer keeps one connection open for all streams, and dials again if it
-// was lost.
+// dialer keeps one session open for all streams, so that the peer is only
+// looked for once. It dials again if the session was lost.
 type dialer struct {
 	endpoint *silk.Endpoint
-	peer     key.PublicKey
+	peer     string
 
-	mu   sync.Mutex
-	conn *silk.Conn
+	mu      sync.Mutex
+	session *silk.Session
 }
 
 func (d *dialer) openStream() (*silk.Stream, error) {
@@ -174,14 +174,14 @@ func (d *dialer) openStream() (*silk.Stream, error) {
 	defer cancel()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if d.conn == nil || d.conn.Context().Err() != nil {
-		conn, err := d.endpoint.Dial(ctx, d.peer, protocol)
+	if d.session == nil || d.session.Context().Err() != nil {
+		session, err := d.endpoint.DialSession(ctx, d.peer, protocol)
 		if err != nil {
 			return nil, err
 		}
-		d.conn = conn
+		d.session = session
 	}
-	return d.conn.OpenStream(ctx)
+	return d.session.OpenStream(ctx)
 }
 
 // #endregion connect

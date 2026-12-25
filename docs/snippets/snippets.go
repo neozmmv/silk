@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"time"
 
 	"github.com/neozmmv/silk"
@@ -40,17 +39,15 @@ func ownRelays() (*silk.Listener, error) {
 	return ln, err
 }
 
-func endpoint(peer key.PublicKey) error {
+func endpoint(peerKey string, k key.Key) error {
 	// #region endpoint
-	ctx := context.Background()
-
-	ep, err := silk.Bind(ctx)
+	ep, err := silk.Bind(context.Background(), silk.WithKey(k))
 	if err != nil {
 		return err
 	}
 	defer ep.Close()
 
-	chat, err := ep.Listen("chat/1")
+	chat, err := ep.Listen("chat/1") // a net.Listener
 	if err != nil {
 		return err
 	}
@@ -58,11 +55,37 @@ func endpoint(peer key.PublicKey) error {
 	if err != nil {
 		return err
 	}
-
-	// peer is the public key of someone else.
-	conn, err := ep.Dial(ctx, peer, "chat/1")
+	conn, err := ep.Dial(peerKey, "chat/1") // a net.Conn
 	// #endregion endpoint
 	_, _, _ = chat, files, conn
+	return err
+}
+
+func sessionDial(ctx context.Context, ep *silk.Endpoint, peerKey string) error {
+	// #region session-dial
+	session, err := ep.DialSession(ctx, peerKey, "myapp/1")
+	if err != nil {
+		return err
+	}
+	stream, err := session.OpenStream(ctx) // a net.Conn, open as many as you need
+	// #endregion session-dial
+	_ = stream
+	return err
+}
+
+func sessionListen(ctx context.Context, ep *silk.Endpoint) error {
+	// #region session-listen
+	ln, err := ep.ListenSession("myapp/1")
+	if err != nil {
+		return err
+	}
+	session, err := ln.Accept(ctx)
+	if err != nil {
+		return err
+	}
+	stream, err := session.AcceptStream(ctx)
+	// #endregion session-listen
+	_ = stream
 	return err
 }
 
@@ -98,23 +121,18 @@ func minimalPreset() (*silk.Listener, error) {
 	return ln, err
 }
 
-func allow(friend key.PublicKey, handle func(*silk.Conn)) error {
+func allow(friendKey string, handle func(net.Conn)) error {
 	// #region allow
-	ctx := context.Background()
-	allowed := map[key.PublicKey]bool{
-		friend: true, // the public key of someone you know
-	}
-
 	ln, err := silk.Listen("myapp/1")
 	if err != nil {
 		return err
 	}
 	for {
-		conn, err := ln.Accept(ctx)
+		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
-		if !allowed[conn.RemoteKey()] {
+		if conn.RemoteAddr().String() != friendKey {
 			conn.Close()
 			continue
 		}
@@ -123,13 +141,9 @@ func allow(friend key.PublicKey, handle func(*silk.Conn)) error {
 	// #endregion allow
 }
 
-func dialErrors(peer key.PublicKey) error {
+func dialErrors(peerKey string) error {
 	// #region errors
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-
-	// peer is the public key you want to reach.
-	conn, err := silk.Dial(ctx, peer, "myapp/1")
+	conn, err := silk.Dial(peerKey, "myapp/1")
 	switch {
 	case errors.Is(err, silk.ErrPeerNotFound):
 		// No record: never started, only just started, or a wrong key.
@@ -145,16 +159,13 @@ func dialErrors(peer key.PublicKey) error {
 	return err
 }
 
-func closed(conn *silk.Conn) error {
-	// #region closed
-	// conn is a connection from Dial or Accept.
-	stream, err := conn.AcceptStream(context.Background())
-	if errors.Is(err, net.ErrClosed) {
-		return nil // the connection was closed, by either side
-	}
-	// #endregion closed
-	_ = stream
-	return err
+func dialTimeout(peerKey string) (net.Conn, error) {
+	// #region timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := silk.DialContext(ctx, peerKey, "myapp/1")
+	// #endregion timeout
+	return conn, err
 }
 
 func verify() error {
@@ -164,25 +175,12 @@ func verify() error {
 	return err
 }
 
-func useJSON(stream *silk.Stream) error {
+func useJSON(conn net.Conn) error {
 	// #region json
 	type message struct{ From, Text string }
 
-	// stream comes from OpenStream, as above.
-	err := json.NewEncoder(stream).Encode(message{"ana", "hi!"})
+	// conn comes from silk.Dial or Accept.
+	err := json.NewEncoder(conn).Encode(message{"ana", "hi!"})
 	// #endregion json
 	return err
-}
-
-func useHTTP(conn *silk.Conn) (*http.Response, error) {
-	// #region http
-	// conn comes from silk.Dial, as above.
-	client := &http.Client{Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return conn.OpenStream(ctx)
-		},
-	}}
-	resp, err := client.Get("http://peer/status")
-	// #endregion http
-	return resp, err
 }

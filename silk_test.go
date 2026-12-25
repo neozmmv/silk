@@ -77,7 +77,7 @@ func newKey(t *testing.T) key.Key {
 }
 
 // serveEcho sends back whatever arrives on every stream.
-func serveEcho(ln *Listener) {
+func serveEcho(ln *SessionListener) {
 	for {
 		conn, err := ln.Accept(context.Background())
 		if err != nil {
@@ -99,7 +99,7 @@ func serveEcho(ln *Listener) {
 }
 
 // echo sends data on a new stream and checks that it comes back.
-func echo(ctx context.Context, conn *Conn, data []byte) error {
+func echo(ctx context.Context, conn *Session, data []byte) error {
 	s, err := conn.OpenStream(ctx)
 	if err != nil {
 		return err
@@ -119,55 +119,15 @@ func echo(ctx context.Context, conn *Conn, data []byte) error {
 	return nil
 }
 
-func TestDialListen(t *testing.T) {
-	ctx := testContext(t)
-	r := startRelay(t)
-	serverKey, clientKey := newKey(t), newKey(t)
-
-	ln, err := Listen(testProtocol, r.options(WithKey(serverKey))...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	if ln.Key() != serverKey.Public() {
-		t.Fatal("listener has the wrong key")
-	}
-
-	conn, err := Dial(ctx, ln.Key(), testProtocol, r.options(WithKey(clientKey))...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	accepted, err := ln.Accept(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if conn.RemoteKey() != serverKey.Public() || accepted.RemoteKey() != clientKey.Public() {
-		t.Fatal("a peer has the wrong remote key")
-	}
-	if accepted.Protocol() != testProtocol {
-		t.Fatalf("protocol: got %q", accepted.Protocol())
-	}
-
-	// Closing one side must end the other promptly, with a clear error.
-	conn.Close()
-	if _, err := accepted.AcceptStream(ctx); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("after remote close: got %v, want net.ErrClosed", err)
-	}
-	// Dial's hidden endpoint must be gone too.
-	if _, err := conn.owned.Listen("x"); !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("dial's endpoint is still open: %v", err)
-	}
-}
-
 func TestStreams(t *testing.T) {
 	ctx := testContext(t)
 	r := startRelay(t)
-	ln, err := bind(t, r).Listen(testProtocol)
+	ln, err := bind(t, r).ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go serveEcho(ln)
-	conn, err := bind(t, r).Dial(ctx, ln.Key(), testProtocol)
+	conn, err := bind(t, r).DialSession(ctx, ln.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,20 +150,20 @@ func TestSeveralProtocols(t *testing.T) {
 	r := startRelay(t)
 	server, client := bind(t, r), bind(t, r)
 
-	listeners := map[string]*Listener{}
+	listeners := map[string]*SessionListener{}
 	for _, p := range []string{"a/1", "b/1"} {
-		ln, err := server.Listen(p)
+		ln, err := server.ListenSession(p)
 		if err != nil {
 			t.Fatal(err)
 		}
 		listeners[p] = ln
 	}
-	if _, err := server.Listen("a/1"); !errors.Is(err, ErrProtocolInUse) {
+	if _, err := server.ListenSession("a/1"); !errors.Is(err, ErrProtocolInUse) {
 		t.Fatalf("got %v, want ErrProtocolInUse", err)
 	}
 
 	for p, ln := range listeners {
-		if _, err := client.Dial(ctx, server.Key(), p); err != nil {
+		if _, err := client.DialSession(ctx, server.Key().String(), p); err != nil {
 			t.Fatal(err)
 		}
 		if conn, err := ln.Accept(ctx); err != nil || conn.Protocol() != p {
@@ -211,14 +171,14 @@ func TestSeveralProtocols(t *testing.T) {
 		}
 	}
 
-	if _, err := client.Dial(ctx, server.Key(), "other/1"); !errors.Is(err, ErrProtocolRefused) {
+	if _, err := client.DialSession(ctx, server.Key().String(), "other/1"); !errors.Is(err, ErrProtocolRefused) {
 		t.Fatalf("got %v, want ErrProtocolRefused", err)
 	}
 	// With every listener closed, nothing may be accepted.
 	for _, ln := range listeners {
 		ln.Close()
 	}
-	if _, err := client.Dial(ctx, server.Key(), "a/1"); !errors.Is(err, ErrProtocolRefused) {
+	if _, err := client.DialSession(ctx, server.Key().String(), "a/1"); !errors.Is(err, ErrProtocolRefused) {
 		t.Fatalf("got %v, want ErrProtocolRefused", err)
 	}
 }
@@ -226,7 +186,7 @@ func TestSeveralProtocols(t *testing.T) {
 func TestDialOfflinePeerFailsFast(t *testing.T) {
 	r := startRelay(t)
 	start := time.Now()
-	_, err := bind(t, r).Dial(testContext(t), newKey(t).Public(), testProtocol)
+	_, err := bind(t, r).DialSession(testContext(t), newKey(t).Public().String(), testProtocol)
 	if !errors.Is(err, ErrPeerOffline) {
 		t.Fatalf("got %v, want ErrPeerOffline", err)
 	}
@@ -238,12 +198,12 @@ func TestDialOfflinePeerFailsFast(t *testing.T) {
 func TestSurvivesRelayRestart(t *testing.T) {
 	ctx := testContext(t)
 	r := startRelay(t)
-	ln, err := bind(t, r).Listen(testProtocol)
+	ln, err := bind(t, r).ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
 	go serveEcho(ln)
-	conn, err := bind(t, r).Dial(ctx, ln.Key(), testProtocol)
+	conn, err := bind(t, r).DialSession(ctx, ln.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -263,7 +223,7 @@ func TestDuplicateKeyClosesOlderEndpoint(t *testing.T) {
 	ctx := testContext(t)
 	r := startRelay(t)
 	k := newKey(t)
-	ln, err := bind(t, r, WithKey(k)).Listen(testProtocol)
+	ln, err := bind(t, r, WithKey(k)).ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +292,7 @@ func TestEndpointClose(t *testing.T) {
 	ctx := testContext(t)
 	r := startRelay(t)
 	ep := bind(t, r)
-	ln, err := ep.Listen(testProtocol)
+	ln, err := ep.ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +309,7 @@ func TestEndpointClose(t *testing.T) {
 	if err := <-acceptErr; !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Accept: got %v, want net.ErrClosed", err)
 	}
-	if _, err := ep.Dial(ctx, newKey(t).Public(), testProtocol); !errors.Is(err, net.ErrClosed) {
+	if _, err := ep.DialSession(ctx, newKey(t).Public().String(), testProtocol); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("Dial: got %v, want net.ErrClosed", err)
 	}
 }

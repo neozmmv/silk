@@ -107,7 +107,7 @@ func startSTUN(t *testing.T) string {
 	return conn.LocalAddr().String()
 }
 
-func waitDirect(t *testing.T, conn *Conn, want bool, within time.Duration) {
+func waitDirect(t *testing.T, conn *Session, want bool, within time.Duration) {
 	t.Helper()
 	start := time.Now()
 	for conn.Direct() != want {
@@ -141,7 +141,7 @@ func TestHolePunching(t *testing.T) {
 	server, client := bindMinimal(t, r, opts...), bindMinimal(t, r, opts...)
 	listenOn(t, server)
 
-	conn, err := client.Dial(ctx, server.Key(), testProtocol)
+	conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +151,7 @@ func TestHolePunching(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	second, err := client.Dial(ctx, server.Key(), testProtocol)
+	second, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +175,7 @@ func TestReturnsToRelayWhenDirectPathFails(t *testing.T) {
 	opts := []Option{WithRelay(r.http.URL), WithHolePunching(true), WithSTUN()}
 	server, client := bindMinimal(t, r, opts...), bindMinimal(t, r, opts...)
 	listenOn(t, server)
-	conn, err := client.Dial(ctx, server.Key(), testProtocol)
+	conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +199,7 @@ func TestNoHolePunchingUnlessBothWantIt(t *testing.T) {
 	server := bindMinimal(t, r, WithRelay(r.http.URL))
 	client := bindMinimal(t, r, WithRelay(r.http.URL), WithHolePunching(true), WithSTUN())
 	listenOn(t, server)
-	conn, err := client.Dial(ctx, server.Key(), testProtocol)
+	conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -7,18 +7,13 @@
 package main
 
 import (
-	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"os"
-	"time"
 
 	"github.com/neozmmv/silk"
-	"github.com/neozmmv/silk/key"
 )
 
 const protocol = "silk-chat/1"
@@ -52,60 +47,38 @@ func wait(relay string) error {
 	defer ln.Close()
 	fmt.Println("waiting, my key is", ln.Key())
 
-	conn, err := ln.Accept(context.Background())
+	conn, err := ln.Accept()
 	if err != nil {
 		return err
 	}
-	stream, err := conn.AcceptStream(context.Background())
-	if err != nil {
-		return err
-	}
-	return chat(conn, stream)
+	return chat(conn.(*silk.Conn))
 }
 
 // #endregion listen
 
 // #region dial
 func join(peer string) error {
-	pk, err := key.ParsePublicKey(peer)
+	conn, err := silk.Dial(peer, protocol)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := silk.Dial(ctx, pk, protocol)
-	if err != nil {
-		return err
-	}
-	stream, err := conn.OpenStream(ctx)
-	if err != nil {
-		return err
-	}
-	// The other side only sees the stream once something is written.
-	if _, err := io.WriteString(stream, "(joined)\n"); err != nil {
-		return err
-	}
-	return chat(conn, stream)
+	return chat(conn)
 }
 
 // #endregion dial
 
 // #region chat
-func chat(conn *silk.Conn, stream *silk.Stream) error {
+func chat(conn *silk.Conn) error {
 	defer conn.Close()
-	fmt.Println("connected to", conn.RemoteKey())
+	fmt.Println("connected to", conn.RemoteAddr())
 
 	go func() {
-		io.Copy(stream, os.Stdin)
-		stream.CloseWrite() // the other side reads io.EOF
+		io.Copy(conn, os.Stdin)
+		conn.CloseWrite() // the other side reads io.EOF
 	}()
 
-	// Ends when the other person leaves. Whoever reads the end closes the
-	// connection, so nothing that was sent before is lost.
-	_, err := io.Copy(os.Stdout, stream)
-	if errors.Is(err, net.ErrClosed) {
-		return nil
-	}
+	// Ends when the other person leaves.
+	_, err := io.Copy(os.Stdout, conn)
 	return err
 }
 

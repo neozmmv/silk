@@ -12,11 +12,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -25,10 +23,7 @@ import (
 	"github.com/neozmmv/silk/key"
 )
 
-const (
-	protocol   = "silk-mesh/1"
-	maxMessage = 64 << 10
-)
+const protocol = "silk-mesh/1"
 
 func main() {
 	log.SetFlags(0)
@@ -91,12 +86,13 @@ func run(ctx context.Context, k key.Key, relay string, keys []string) error {
 	go func() {
 		lines := bufio.NewScanner(os.Stdin)
 		for lines.Scan() {
-			m.broadcast(ctx, lines.Text())
+			m.broadcast(lines.Text())
 		}
 	}()
 
+	context.AfterFunc(ctx, func() { ln.Close() }) // ends AcceptConn
 	for {
-		conn, err := ln.Accept(ctx)
+		conn, err := ln.AcceptConn()
 		if err != nil {
 			return err
 		}
@@ -104,7 +100,7 @@ func run(ctx context.Context, k key.Key, relay string, keys []string) error {
 			conn.Close()
 			continue
 		}
-		go m.handle(ctx, conn)
+		go m.handle(conn)
 	}
 }
 
@@ -118,37 +114,26 @@ type mesh struct {
 
 // keepConnected dials a member, and again whenever the connection is lost.
 func (m *mesh) keepConnected(ctx context.Context, ep *silk.Endpoint, peer key.PublicKey) {
-	for {
-		dialCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		conn, err := ep.Dial(dialCtx, peer, protocol)
-		cancel()
-		if err == nil {
-			m.handle(ctx, conn) // until it ends
+	for ctx.Err() == nil {
+		if conn, err := ep.Dial(peer.String(), protocol); err == nil {
+			m.handle(conn) // until it ends
 		}
 		time.Sleep(3 * time.Second)
 	}
 }
 
 // handle prints what a member sends, until the connection ends.
-func (m *mesh) handle(ctx context.Context, conn *silk.Conn) {
+func (m *mesh) handle(conn *silk.Conn) {
+	defer conn.Close()
 	peer := conn.RemoteKey()
 	m.mu.Lock()
 	m.conns[peer] = conn
 	m.mu.Unlock()
 	fmt.Println("+", peer)
 
-	for {
-		stream, err := conn.AcceptStream(ctx)
-		if err != nil {
-			break
-		}
-		go func() {
-			defer stream.Close()
-			text, err := io.ReadAll(io.LimitReader(stream, maxMessage))
-			if err == nil {
-				fmt.Printf("%.8s: %s\n", peer, text)
-			}
-		}()
+	lines := bufio.NewScanner(conn)
+	for lines.Scan() {
+		fmt.Printf("%.8s: %s\n", peer, lines.Text())
 	}
 
 	m.mu.Lock()
@@ -159,21 +144,15 @@ func (m *mesh) handle(ctx context.Context, conn *silk.Conn) {
 	fmt.Println("-", peer)
 }
 
-// broadcast sends a message to every member, each on its own stream, so that
-// a slow one doesn't delay the others.
-func (m *mesh) broadcast(ctx context.Context, text string) {
+// broadcast sends a line to every member. Each gets its own goroutine, so
+// that a slow one doesn't delay the others.
+func (m *mesh) broadcast(text string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, conn := range m.conns {
 		go func() {
-			ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			stream, err := conn.OpenStream(ctx)
-			if err != nil {
-				return
-			}
-			defer stream.Close()
-			io.Copy(stream, strings.NewReader(text))
+			conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			fmt.Fprintln(conn, text)
 		}()
 	}
 }

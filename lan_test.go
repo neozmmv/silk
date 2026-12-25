@@ -3,6 +3,7 @@ package silk
 import (
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/netip"
 	"testing"
@@ -26,9 +27,9 @@ func (m localMemory) Publish(_ context.Context, k key.Key, info lookup.Info) err
 	return nil
 }
 
-func listenOn(t *testing.T, ep *Endpoint) *Listener {
+func listenOn(t *testing.T, ep *Endpoint) *SessionListener {
 	t.Helper()
-	ln, err := ep.Listen(testProtocol)
+	ln, err := ep.ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +44,7 @@ func TestDirectWithoutRelay(t *testing.T) {
 	listenOn(t, server)
 	records.waitFor(t, server.Key())
 
-	conn, err := client.Dial(ctx, server.Key(), testProtocol)
+	conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestDirectWithoutRelay(t *testing.T) {
 	if err := echo(ctx, conn, make([]byte, 1<<20)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Dial(ctx, server.Key(), "other/1"); !errors.Is(err, ErrProtocolRefused) {
+	if _, err := client.DialSession(ctx, server.Key().String(), "other/1"); !errors.Is(err, ErrProtocolRefused) {
 		t.Errorf("got %v, want ErrProtocolRefused", err)
 	}
 }
@@ -77,7 +78,7 @@ func TestDirectIsPreferredOverRelay(t *testing.T) {
 	listenOn(t, server)
 	records.waitFor(t, server.Key())
 	for range 5 {
-		conn, err := client.Dial(ctx, server.Key(), testProtocol)
+		conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -107,7 +108,7 @@ func TestRelayIsUsedWhenDirectFails(t *testing.T) {
 
 	client := bindMinimal(t, r, WithLookup(records))
 	start := time.Now()
-	conn, err := client.Dial(ctx, server.Key(), testProtocol)
+	conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,7 +128,7 @@ func TestDirectRejectsImpostor(t *testing.T) {
 	ctx := testContext(t)
 	records := localMemory{newMemory()}
 	impostor, client := bindLocal(t, records), bindLocal(t, records)
-	ln, err := impostor.Listen(testProtocol)
+	ln, err := impostor.ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +137,7 @@ func TestDirectRejectsImpostor(t *testing.T) {
 	victim := newKey(t).Public()
 	records.setInfo(victim, info)
 
-	if _, err := client.Dial(ctx, victim, testProtocol); err == nil {
+	if _, err := client.DialSession(ctx, victim.String(), testProtocol); err == nil {
 		t.Fatal("connected to an impostor")
 	}
 	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -151,7 +152,7 @@ func TestSeveralAddressesOneConnection(t *testing.T) {
 	ctx := testContext(t)
 	records := localMemory{newMemory()}
 	server, client := bindLocal(t, records), bindLocal(t, records)
-	ln, err := server.Listen(testProtocol)
+	ln, err := server.ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,7 @@ func TestSeveralAddressesOneConnection(t *testing.T) {
 	info.Addrs = append(info.Addrs, netip.AddrPortFrom(netip.IPv6Loopback(), info.Addrs[0].Port()))
 	records.setInfo(server.Key(), info)
 
-	if _, err := client.Dial(ctx, server.Key(), testProtocol); err != nil {
+	if _, err := client.DialSession(ctx, server.Key().String(), testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ln.Accept(ctx); err != nil {
@@ -185,17 +186,24 @@ func TestLANPreset(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	go serveEcho(ln)
-	conn, err := Dial(ctx, ln.Key(), testProtocol, LAN())
+	conn, err := DialContext(ctx, ln.Key().String(), testProtocol, LAN())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
 	if !conn.Direct() {
 		t.Error("the connection is not direct")
 	}
-	if err := echo(ctx, conn, []byte("hello")); err != nil {
+	go func() {
+		conn.Write([]byte("hello"))
+		conn.Close()
+	}()
+	accepted, err := ln.Accept()
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer accepted.Close()
+	if got, err := io.ReadAll(accepted); err != nil || string(got) != "hello" {
+		t.Fatalf("got %q, %v", got, err)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,7 +33,8 @@ var (
 	ErrPeerOffline = errors.New("silk: peer is not connected to the relay")
 
 	// ErrProtocolRefused is returned when the peer is online but isn't
-	// listening for the requested protocol.
+	// listening for the requested protocol, or when only one of the two uses
+	// sessions.
 	ErrProtocolRefused = errors.New("silk: peer does not accept this protocol")
 
 	// ErrProtocolInUse is returned when an endpoint already has a listener
@@ -45,6 +47,7 @@ const (
 	codeOK      quic.ApplicationErrorCode = 0
 	codeRefused quic.ApplicationErrorCode = 1
 	codeUnused  quic.ApplicationErrorCode = 2 // another path was faster
+	codeDone    quic.ApplicationErrorCode = 3 // a Conn ended with all data read
 )
 
 // tlsNoProtocol is the QUIC error for TLS alert 120, no_application_protocol.
@@ -104,11 +107,11 @@ type Endpoint struct {
 	background sync.WaitGroup // lookups and publishing
 	closeOnce  sync.Once
 
-	mu        sync.Mutex // guards the fields below
-	home      []string   // canonical URLs of our relays
-	closed    error      // why the endpoint closed, nil while open
-	accepting bool       // the accept loop was started
-	listeners map[string]*Listener
+	mu        sync.Mutex                  // guards the fields below
+	home      []string                    // canonical URLs of our relays
+	closed    error                       // why the endpoint closed, nil while open
+	accepting bool                        // the accept loop was started
+	listeners map[string]*SessionListener // by TLS protocol name
 	conns     map[*quic.Conn]struct{}
 	attempts  map[*attempt]struct{}
 }
@@ -158,7 +161,7 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 		punch:     cfg.punch,
 		stun:      cfg.stun,
 		log:       cfg.logger,
-		listeners: make(map[string]*Listener),
+		listeners: make(map[string]*SessionListener),
 		conns:     make(map[*quic.Conn]struct{}),
 		attempts:  make(map[*attempt]struct{}),
 	}
@@ -235,13 +238,53 @@ func isLocal(l lookup.Lookup) bool {
 // Key returns the endpoint's public key, which other peers dial.
 func (e *Endpoint) Key() key.PublicKey { return e.key.Public() }
 
-// Dial connects to the peer that owns the given public key. The peer must be
-// listening for the same protocol.
+// Dial connects to the peer with the given public key, like the package-level
+// Dial.
+func (e *Endpoint) Dial(peer, protocol string) (*Conn, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)
+	defer cancel()
+	return e.DialContext(ctx, peer, protocol)
+}
+
+// DialContext is like Dial, but gives up when ctx ends. Once connected, ctx
+// no longer matters.
+func (e *Endpoint) DialContext(ctx context.Context, peer, protocol string) (*Conn, error) {
+	s, err := e.dialSession(ctx, peer, protocol, connPrefix)
+	if err != nil {
+		return nil, err
+	}
+	c, err := openConn(ctx, s)
+	if err != nil {
+		s.Close()
+		return nil, err
+	}
+	return c, nil
+}
+
+// DialSession is like DialContext, for a session that carries many streams.
+// The peer must be listening with ListenSession.
 //
 // It tries every way of reaching the peer that it knows or finds: directly on
 // the local network, through this endpoint's own relays, and through the ones
 // the peer is on. The first that works is used, preferring direct ones.
-func (e *Endpoint) Dial(ctx context.Context, peer key.PublicKey, protocol string) (*Conn, error) {
+func (e *Endpoint) DialSession(ctx context.Context, peer, protocol string) (*Session, error) {
+	return e.dialSession(ctx, peer, protocol, "")
+}
+
+// parsePeer reads a public key that the application got from somewhere.
+func parsePeer(s string) (key.PublicKey, error) {
+	pk, err := key.ParsePublicKey(s)
+	if err != nil {
+		return pk, fmt.Errorf("silk: %q is not a peer's public key: %w", s, err)
+	}
+	return pk, nil
+}
+
+func (e *Endpoint) dialSession(ctx context.Context, peerKey, protocol, prefix string) (*Session, error) {
+	peer, err := parsePeer(peerKey)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkProtocol(protocol); err != nil {
 		return nil, err
 	}
@@ -253,24 +296,25 @@ func (e *Endpoint) Dial(ctx context.Context, peer key.PublicKey, protocol string
 	defer cancel(nil)
 	defer context.AfterFunc(e.ctx, func() { cancel(context.Cause(e.ctx)) })()
 
-	conn, err := e.dial(ctx, peer, protocol)
+	session, err := e.dial(ctx, peer, prefix+protocol)
 	if err != nil {
 		if ctx.Err() != nil {
 			err = context.Cause(ctx)
 		}
 		return nil, fmt.Errorf("%w (dialing %v)", err, peer)
 	}
-	return conn, nil
+	session.protocol = protocol
+	return session, nil
 }
 
 // outcome is how one way of reaching a peer went.
 type outcome struct {
-	conn *Conn
-	err  error
-	addr net.Addr
+	session *Session
+	err     error
+	addr    net.Addr
 }
 
-func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string) (*Conn, error) {
+func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, alpn string) (*Session, error) {
 	ctx, cancel := context.WithCancel(ctx) // stops the slower attempts
 	defer cancel()
 
@@ -288,7 +332,7 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 			var o outcome
 			select {
 			case <-time.After(delay):
-				o.conn, o.err = e.dialAddr(ctx, addr, peer, protocol)
+				o.session, o.err = e.dialAddr(ctx, addr, peer, alpn)
 			case <-ctx.Done():
 				o.err = ctx.Err()
 			}
@@ -301,8 +345,8 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 	defer func() {
 		go func(running int) {
 			for range running {
-				if o := <-outcomes; o.conn != nil {
-					o.conn.quic.CloseWithError(codeUnused, "")
+				if o := <-outcomes; o.session != nil {
+					o.session.quic.CloseWithError(codeUnused, "")
 				}
 			}
 		}(running)
@@ -372,7 +416,7 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, protocol string
 		case o := <-outcomes:
 			running--
 			if o.err == nil {
-				return o.conn, nil
+				return o.session, nil
 			}
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -437,7 +481,7 @@ func (e *Endpoint) resolve(ctx context.Context, peer key.PublicKey) <-chan resol
 
 // dialAddr connects to a peer in one way: through a relay if addr is a
 // peerAddr, or else directly.
-func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicKey, protocol string) (*Conn, error) {
+func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicKey, alpn string) (*Session, error) {
 	transport, timeout := e.direct, directTimeout
 	release := func() {}
 	relayed, ok := addr.(peerAddr)
@@ -465,7 +509,7 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 		}()
 	}
 
-	qc, err := transport.Dial(ctx, addr, clientTLS(e.cert, peer, protocol), quicConfig)
+	qc, err := transport.Dial(ctx, addr, clientTLS(e.cert, peer, alpn), quicConfig)
 	if err != nil {
 		release()
 		if ctx.Err() != nil {
@@ -481,11 +525,11 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 		qc.CloseWithError(codeOK, "")
 		return nil, err
 	}
-	return e.newConn(qc, peer, protocol), nil
+	return e.newSession(qc, peer), nil
 }
 
-func (e *Endpoint) newConn(qc *quic.Conn, remote key.PublicKey, protocol string) *Conn {
-	return &Conn{quic: qc, packets: e.packets, local: e.Key(), remote: remote, protocol: protocol}
+func (e *Endpoint) newSession(qc *quic.Conn, remote key.PublicKey) *Session {
+	return &Session{quic: qc, packets: e.packets, local: e.Key(), remote: remote}
 }
 
 // publish keeps this endpoint's record available through one lookup.
@@ -542,6 +586,21 @@ func (e *Endpoint) peerGone(addr peerAddr) {
 // The first call also starts publishing how to reach this endpoint, if it has
 // lookups. That happens in the background and takes some seconds.
 func (e *Endpoint) Listen(protocol string) (*Listener, error) {
+	sessions, err := e.listenSession(protocol, connPrefix)
+	if err != nil {
+		return nil, err
+	}
+	return newListener(sessions), nil
+}
+
+// ListenSession is like Listen, for sessions that carry many streams. Peers
+// must dial with DialSession.
+func (e *Endpoint) ListenSession(protocol string) (*SessionListener, error) {
+	return e.listenSession(protocol, "")
+}
+
+func (e *Endpoint) listenSession(protocol, prefix string) (*SessionListener, error) {
+	alpn := prefix + protocol
 	if err := checkProtocol(protocol); err != nil {
 		return nil, err
 	}
@@ -553,7 +612,7 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 	if e.closed != nil {
 		return nil, e.closed
 	}
-	if e.listeners[protocol] != nil {
+	if e.listeners[alpn] != nil {
 		return nil, fmt.Errorf("%w: %q", ErrProtocolInUse, protocol)
 	}
 	if !e.accepting {
@@ -576,13 +635,13 @@ func (e *Endpoint) Listen(protocol string) (*Listener, error) {
 			e.background.Go(func() { e.publish(l) })
 		}
 	}
-	l := &Listener{
+	l := &SessionListener{
 		endpoint: e,
-		protocol: protocol,
-		backlog:  make(chan *Conn, acceptBacklog),
+		alpn:     alpn,
+		backlog:  make(chan *Session, acceptBacklog),
 		done:     make(chan struct{}),
 	}
-	e.listeners[protocol] = l
+	e.listeners[alpn] = l
 	return l, nil
 }
 
@@ -626,8 +685,10 @@ func (e *Endpoint) deliver(qc *quic.Conn) bool {
 	if l == nil {
 		return false
 	}
+	session := e.newSession(qc, remote)
+	session.protocol = strings.TrimPrefix(l.alpn, connPrefix)
 	select {
-	case l.backlog <- e.newConn(qc, remote, l.protocol):
+	case l.backlog <- session:
 		return true
 	default:
 		return false // the application isn't keeping up
@@ -658,7 +719,8 @@ func (e *Endpoint) track(qc *quic.Conn) error {
 	return nil
 }
 
-// Close closes every listener and connection, then leaves the relay.
+// Close closes every listener and connection, then leaves the relay. It
+// doesn't wait for data to be delivered, so close each Conn before.
 func (e *Endpoint) Close() error {
 	e.close(fmt.Errorf("silk: endpoint: %w", net.ErrClosed))
 	return nil
@@ -698,11 +760,16 @@ func (e *Endpoint) close(reason error) {
 	})
 }
 
+// connPrefix goes before the protocol name of a Conn in the TLS handshake. If
+// only one side uses sessions, they then fail to connect with a clear error,
+// instead of misunderstanding each other.
+const connPrefix = "conn:"
+
 func checkProtocol(p string) error {
-	if len(p) == 0 || len(p) > 255 {
-		return errors.New("silk: protocol name must have 1 to 255 bytes")
+	if len(p) == 0 || len(connPrefix+p) > 255 { // the limit of TLS
+		return errors.New("silk: protocol name must have 1 to 250 bytes")
 	}
-	if p == noProtocol {
+	if p == noProtocol || strings.HasPrefix(p, connPrefix) {
 		return fmt.Errorf("silk: protocol name %q is reserved", p)
 	}
 	return nil

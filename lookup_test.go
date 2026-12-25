@@ -78,7 +78,7 @@ func TestDialFindsPeerOnAnotherRelay(t *testing.T) {
 	records := newMemory()
 
 	server := bindMinimal(t, serverRelay, WithRelay(serverRelay.http.URL), WithLookup(records))
-	ln, err := server.Listen(testProtocol)
+	ln, err := server.ListenSession(testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestDialFindsPeerOnAnotherRelay(t *testing.T) {
 	}
 	for name, client := range clients {
 		t.Run(name, func(t *testing.T) {
-			conn, err := client.Dial(ctx, server.Key(), testProtocol)
+			conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -125,7 +125,7 @@ func TestForeignLinkIsReusedAndReleased(t *testing.T) {
 	r := startRelay(t)
 	records := newMemory()
 	server := bindMinimal(t, r, WithRelay(r.http.URL), WithLookup(records))
-	if _, err := server.Listen(testProtocol); err != nil {
+	if _, err := server.ListenSession(testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	records.waitFor(t, server.Key())
@@ -139,9 +139,9 @@ func TestForeignLinkIsReusedAndReleased(t *testing.T) {
 		}
 		return len(client.packets.links), users
 	}
-	var conns []*Conn
+	var conns []*Session
 	for range 3 {
-		conn, err := client.Dial(ctx, server.Key(), testProtocol)
+		conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -171,23 +171,23 @@ func TestDialLookupErrors(t *testing.T) {
 	records := newMemory()
 	client := bindMinimal(t, r, WithLookup(records))
 
-	if _, err := client.Dial(ctx, newKey(t).Public(), testProtocol); !errors.Is(err, ErrPeerNotFound) || !errors.Is(err, lookup.ErrNotFound) {
+	if _, err := client.DialSession(ctx, newKey(t).Public().String(), testProtocol); !errors.Is(err, ErrPeerNotFound) || !errors.Is(err, lookup.ErrNotFound) {
 		t.Errorf("unknown peer: got %v, want ErrPeerNotFound", err)
 	}
 
 	offline := newKey(t).Public()
 	records.set(offline, r.http.URL)
-	if _, err := client.Dial(ctx, offline, testProtocol); !errors.Is(err, ErrPeerOffline) {
+	if _, err := client.DialSession(ctx, offline.String(), testProtocol); !errors.Is(err, ErrPeerOffline) {
 		t.Errorf("offline peer: got %v, want ErrPeerOffline", err)
 	}
 
 	bad := newKey(t).Public()
 	records.set(bad, "http://insecure.example.com")
-	if _, err := client.Dial(ctx, bad, testProtocol); !errors.Is(err, relay.ErrInvalidURL) {
+	if _, err := client.DialSession(ctx, bad.String(), testProtocol); !errors.Is(err, relay.ErrInvalidURL) {
 		t.Errorf("http relay in record: got %v, want ErrInvalidURL", err)
 	}
 
-	if _, err := client.Listen(testProtocol); !errors.Is(err, ErrNoRelay) {
+	if _, err := client.ListenSession(testProtocol); !errors.Is(err, ErrNoRelay) {
 		t.Errorf("listen without a relay: got %v, want ErrNoRelay", err)
 	}
 }
@@ -210,14 +210,14 @@ func TestSlowLookupDoesNotHoldAnythingUp(t *testing.T) {
 	r := startRelay(t)
 	records := newMemory()
 	server := bindMinimal(t, r, WithRelay(r.http.URL), WithLookup(records, slow{records}))
-	if _, err := server.Listen(testProtocol); err != nil {
+	if _, err := server.ListenSession(testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	records.waitFor(t, server.Key())
 
 	start := time.Now()
 	client := bindMinimal(t, r, WithLookup(slow{records}, records))
-	if _, err := client.Dial(ctx, server.Key(), testProtocol); err != nil {
+	if _, err := client.DialSession(ctx, server.Key().String(), testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	client.Close()
@@ -230,7 +230,7 @@ func TestSlowLookupDoesNotHoldAnythingUp(t *testing.T) {
 	waiting := bindMinimal(t, r, WithLookup(slow{records}))
 	dialErr := make(chan error, 1)
 	go func() {
-		_, err := waiting.Dial(ctx, server.Key(), testProtocol)
+		_, err := waiting.DialSession(ctx, server.Key().String(), testProtocol)
 		dialErr <- err
 	}()
 	time.Sleep(50 * time.Millisecond)

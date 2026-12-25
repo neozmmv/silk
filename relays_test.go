@@ -24,7 +24,7 @@ func TestBindNeedsOneWorkingRelay(t *testing.T) {
 	if d := time.Since(start); d > 2*time.Second {
 		t.Errorf("the dead relay held up Bind for %v", d)
 	}
-	if _, err := ep.Listen(testProtocol); err != nil {
+	if _, err := ep.ListenSession(testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Bind(testContext(t), Minimal(), WithRelay(deadRelay(t), deadRelay(t))); err == nil {
@@ -48,7 +48,7 @@ func TestListenerStaysReachableWhenARelayFails(t *testing.T) {
 		t.Helper()
 		client := bindMinimal(t, first, WithLookup(records))
 		start := time.Now()
-		conn, err := client.Dial(ctx, server.Key(), testProtocol)
+		conn, err := client.DialSession(ctx, server.Key().String(), testProtocol)
 		if err != nil {
 			t.Fatalf("%s: %v", when, err)
 		}
@@ -83,7 +83,7 @@ func TestDefaultRelaysAreOnlyUsedToListen(t *testing.T) {
 	// Not an error if they are down, because the endpoint may not need them.
 	down := bindLocal(t, localMemory{newMemory()}, fallback(deadRelay(t)))
 	start := time.Now()
-	if _, err := down.Listen(testProtocol); err != nil {
+	if _, err := down.ListenSession(testProtocol); err != nil {
 		t.Fatal(err)
 	}
 	if d := time.Since(start); d > time.Second {
@@ -96,7 +96,7 @@ func TestDefaultRelaysAreOnlyUsedToListen(t *testing.T) {
 	}
 	listenOn(t, server)
 	records.waitFor(t, server.Key())
-	conn, err := bindMinimal(t, r, WithLookup(records)).Dial(ctx, server.Key(), testProtocol)
+	conn, err := bindMinimal(t, r, WithLookup(records)).DialSession(ctx, server.Key().String(), testProtocol)
 	if err != nil {
 		t.Fatal(err)
 	}

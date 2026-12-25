@@ -7,18 +7,17 @@
 package main
 
 import (
-	"context"
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
-	"time"
 
 	"github.com/neozmmv/silk"
-	"github.com/neozmmv/silk/key"
 )
 
 const protocol = "silksend/1"
@@ -59,59 +58,51 @@ func send(path string, opts ...silk.Option) error {
 	fmt.Println("ready: silksend get", ln.Key(), filepath.Base(path))
 
 	for {
-		conn, err := ln.Accept(context.Background())
+		conn, err := ln.Accept()
 		if err != nil {
 			return err
 		}
 		go func() {
-			defer conn.Close()
 			if err := sendTo(conn, path); err != nil {
 				log.Println("not sent:", err)
+				return
 			}
+			fmt.Println("sent to", conn.RemoteAddr())
 		}()
 	}
 }
 
-func sendTo(conn *silk.Conn, path string) error {
-	stream, err := conn.AcceptStream(context.Background())
-	if err != nil {
-		return err
-	}
+func sendTo(conn net.Conn, path string) error {
 	file, err := os.Open(path)
 	if err != nil {
+		conn.Close()
 		return err
 	}
 	defer file.Close()
-	if _, err := io.Copy(stream, file); err != nil {
-		return err
-	}
-	stream.CloseWrite() // the file is complete
 
-	<-conn.Context().Done() // the receiver closes once it has everything
-	return nil
+	// The size goes first, so that the receiver can tell if it got everything.
+	info, err := file.Stat()
+	if err == nil {
+		err = binary.Write(conn, binary.BigEndian, info.Size())
+	}
+	if err == nil {
+		_, err = io.Copy(conn, file)
+	}
+	// Close waits until everything was received, and says if it wasn't.
+	return errors.Join(err, conn.Close())
 }
 
 // #endregion send
 
 // #region get
 func get(sender, path string) error {
-	pk, err := key.ParsePublicKey(sender)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-	defer cancel()
-	conn, err := silk.Dial(ctx, pk, protocol)
+	conn, err := silk.Dial(sender, protocol)
 	if err != nil {
 		return err
 	}
 	defer conn.Close()
-	stream, err := conn.OpenStream(ctx)
-	if err != nil {
-		return err
-	}
-	// The sender only sees the stream once something is written.
-	if _, err := stream.Write([]byte{1}); err != nil {
+	var size int64
+	if err := binary.Read(conn, binary.BigEndian, &size); err != nil {
 		return err
 	}
 
@@ -120,7 +111,7 @@ func get(sender, path string) error {
 	if err != nil {
 		return err
 	}
-	size, err := io.Copy(file, stream)
+	_, err = io.CopyN(file, conn, size)
 	if err = errors.Join(err, file.Close()); err != nil {
 		os.Remove(path) // it is incomplete
 		return err

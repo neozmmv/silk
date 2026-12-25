@@ -2,7 +2,14 @@ package silk
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"io"
+	"math"
 	"net"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/quic-go/quic-go"
@@ -10,170 +17,431 @@ import (
 	"github.com/neozmmv/silk/key"
 )
 
-// Listener accepts connections for one protocol.
-type Listener struct {
-	endpoint *Endpoint
-	protocol string
-	backlog  chan *Conn
-	done     chan struct{}
-	owned    bool // close the endpoint along with the listener
+// A Conn is a session with two streams, both opened by the dialer. The first
+// carries the data. The second, which applications don't see, carries reports:
+// 8-byte numbers with how much data its sender has read so far, or finished.
+//
+// Reports exist because a program may exit right after Close. With TCP the
+// operating system would still deliver what was written. Here nobody would,
+// and QUIC also discards what the other side received but has not read yet. So
+// Close waits until the other side reports having read everything.
+
+const (
+	// finished is the report of a side that won't read any more.
+	finished = math.MaxUint64
+
+	// reportInterval limits how often reports are sent.
+	reportInterval = 100 * time.Millisecond
+
+	// closePatience is how long Close waits for the other side to read more.
+	closePatience = 10 * time.Second
+
+	// setupTimeout is how long a new connection has to open its streams.
+	setupTimeout = 10 * time.Second
+)
+
+var errUnread = errors.New("silk: the other side stopped reading, some data was not delivered")
+
+// Conn is an encrypted connection to one peer. It is a net.Conn, and works
+// like a TCP connection.
+type Conn struct {
+	session *Session
+	data    *Stream
+	reports *Stream
+	owner   *owner // of a private endpoint, or nil
+
+	written  atomic.Uint64 // by us
+	read     atomic.Uint64 // by us
+	peerRead atomic.Uint64 // as reported by the peer
+
+	readMore chan struct{} // we read something, so report it
+	progress chan struct{} // peerRead changed
+	closing  chan struct{} // closed by Close
+
+	writeMu   sync.Mutex // held while writing or closing data for writing
+	closeOnce sync.Once
+
+	deadlineMu sync.Mutex // guards closed and changing deadlines
+	closed     bool
 }
 
-// Accept waits for the next connection. Anyone who knows this peer's key can
-// connect: use Conn.RemoteKey to decide who to talk to. After the listener is
-// closed, the error matches net.ErrClosed.
-func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
+var _ net.Conn = (*Conn)(nil)
+
+func newConn(s *Session, data, reports *Stream) *Conn {
+	c := &Conn{
+		session:  s,
+		data:     data,
+		reports:  reports,
+		readMore: make(chan struct{}, 1),
+		progress: make(chan struct{}, 1),
+		closing:  make(chan struct{}),
+	}
+	go c.sendReports()
+	go c.receiveReports()
+	return c
+}
+
+// openConn makes a Conn from a session we dialed.
+func openConn(ctx context.Context, s *Session) (*Conn, error) {
+	data, err := s.OpenStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	reports, err := s.OpenStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The other side only sees streams once something is written. Writing to
+	// the second reveals both.
+	if err := writeReport(reports, 0); err != nil {
+		return nil, err
+	}
+	return newConn(s, data, reports), nil
+}
+
+// acceptConn makes a Conn from a session we accepted.
+func acceptConn(ctx context.Context, s *Session) (*Conn, error) {
+	data, err := s.AcceptStream(ctx) // always in the order they were opened
+	if err != nil {
+		return nil, err
+	}
+	reports, err := s.AcceptStream(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return newConn(s, data, reports), nil
+}
+
+func writeReport(w io.Writer, n uint64) error {
+	_, err := w.Write(binary.BigEndian.AppendUint64(nil, n))
+	return err
+}
+
+func (c *Conn) sendReports() {
+	for {
+		select {
+		case <-c.readMore:
+			if writeReport(c.reports, c.read.Load()) != nil {
+				return
+			}
+			select {
+			case <-time.After(reportInterval):
+			case <-c.closing:
+			case <-c.session.Context().Done():
+			}
+		case <-c.closing:
+			writeReport(c.reports, finished)
+			return
+		case <-c.session.Context().Done():
+			return
+		}
+	}
+}
+
+func (c *Conn) receiveReports() {
+	var b [8]byte
+	for {
+		if _, err := io.ReadFull(c.reports, b[:]); err != nil {
+			return
+		}
+		c.peerRead.Store(binary.BigEndian.Uint64(b[:]))
+		notify(c.progress)
+	}
+}
+
+// notify wakes up whoever waits for ch, now or later. It never blocks.
+func notify(ch chan struct{}) {
 	select {
-	case <-l.done: // checked first: select picks randomly when both are ready
-		return nil, l.closedError()
+	case ch <- struct{}{}:
 	default:
 	}
-	for {
+}
+
+// RemoteKey returns the other peer's public key, which it proved it owns.
+func (c *Conn) RemoteKey() key.PublicKey { return c.session.RemoteKey() }
+
+// Direct reports whether data currently goes straight to the peer instead of
+// through a relay. This can change at any time, see Session.Direct.
+func (c *Conn) Direct() bool { return c.session.Direct() }
+
+// LocalAddr returns this peer's public key as an address.
+func (c *Conn) LocalAddr() net.Addr { return c.data.LocalAddr() }
+
+// RemoteAddr returns the other peer's public key as an address.
+func (c *Conn) RemoteAddr() net.Addr { return c.data.RemoteAddr() }
+
+// Read returns io.EOF once the other side closed the connection or its
+// writing half, and everything it wrote was read.
+func (c *Conn) Read(b []byte) (int, error) {
+	n, err := c.data.Read(b)
+	if n > 0 {
+		c.read.Add(uint64(n))
+		notify(c.readMore)
+	}
+	if err != nil && err != io.EOF {
+		switch {
+		case c.isClosed():
+			err = net.ErrClosed
+		case closedCleanly(err):
+			err = io.EOF
+		}
+	}
+	return n, err
+}
+
+// closedCleanly reports whether an error means that the other side closed the
+// connection knowing that we have everything it wrote.
+func closedCleanly(err error) bool {
+	app, ok := errors.AsType[*quic.ApplicationError](err)
+	return ok && app.Remote && app.ErrorCode == codeDone
+}
+
+// Write sends data, waiting if the other side is reading too slowly.
+func (c *Conn) Write(b []byte) (int, error) {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.isClosed() {
+		return 0, net.ErrClosed
+	}
+	n, err := c.data.Write(b)
+	c.written.Add(uint64(n))
+	if err != nil && c.isClosed() {
+		err = net.ErrClosed
+	}
+	return n, err
+}
+
+// CloseWrite tells the other side there is no more data, so it reads io.EOF.
+// Reading still works.
+func (c *Conn) CloseWrite() error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	if c.isClosed() {
+		return net.ErrClosed
+	}
+	return c.data.CloseWrite()
+}
+
+// Close ends the connection. First it waits until the other side has read
+// everything that was written, so a program can exit right after it. That
+// takes as long as the other side needs, but if it reads nothing for 10
+// seconds, Close gives up and returns an error.
+//
+// It is safe to call at the same time as Read and Write, which then return an
+// error that matches net.ErrClosed.
+func (c *Conn) Close() error {
+	err := net.ErrClosed
+	c.closeOnce.Do(func() { err = c.close() })
+	return err
+}
+
+func (c *Conn) close() error {
+	c.deadlineMu.Lock()
+	c.closed = true
+	c.data.SetWriteDeadline(time.Unix(1, 0)) // interrupts Write
+	c.deadlineMu.Unlock()
+
+	c.writeMu.Lock()
+	c.data.Close() // also interrupts Read
+	c.writeMu.Unlock()
+	close(c.closing)
+
+	err := c.waitUntilRead()
+	code := codeDone
+	if err != nil {
+		code = codeOK
+	}
+	c.session.quic.CloseWithError(code, "")
+	c.owner.release(c)
+	return err
+}
+
+func (c *Conn) waitUntilRead() error {
+	patience := time.NewTimer(closePatience)
+	defer patience.Stop()
+	written, ctx := c.written.Load(), c.session.Context()
+	for c.peerRead.Load() < written {
 		select {
-		case c := <-l.backlog:
-			if c.quic.Context().Err() != nil {
-				continue // already over: the dialer found a faster path
-			}
-			return c, nil
-		case <-l.done:
-			return nil, l.closedError()
+		case <-c.progress:
+			patience.Reset(closePatience)
+		case <-patience.C:
+			return errUnread
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			if err := context.Cause(ctx); !closedCleanly(err) {
+				return fmt.Errorf("silk: connection lost before everything was delivered: %w", err)
+			}
+			return nil
 		}
-	}
-}
-
-func (l *Listener) closedError() error {
-	l.endpoint.mu.Lock()
-	defer l.endpoint.mu.Unlock()
-	if l.endpoint.closed != nil {
-		return l.endpoint.closed
-	}
-	return net.ErrClosed
-}
-
-// Key returns the public key that peers must dial.
-func (l *Listener) Key() key.PublicKey { return l.endpoint.Key() }
-
-// Close stops accepting. Connections already accepted stay open, unless the
-// listener came from the package-level Listen.
-func (l *Listener) Close() error {
-	e := l.endpoint
-	e.mu.Lock()
-	if e.listeners[l.protocol] == l {
-		delete(e.listeners, l.protocol)
-		close(l.done)
-	}
-	e.mu.Unlock()
-
-	// Nothing can be added to the backlog anymore, so refuse what's left.
-	for {
-		select {
-		case c := <-l.backlog:
-			c.quic.CloseWithError(codeRefused, "refused")
-			continue
-		default:
-		}
-		break
-	}
-	if l.owned {
-		return e.Close()
 	}
 	return nil
 }
 
-// Conn is an encrypted connection to one peer. Data is exchanged over
-// streams: open as many as needed, they don't slow each other down.
-type Conn struct {
-	quic     *quic.Conn
-	packets  *packetConn
-	local    key.PublicKey
-	remote   key.PublicKey
-	protocol string
-	owned    *Endpoint // closed along with the connection, if set
+func (c *Conn) isClosed() bool {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	return c.closed
 }
 
-// RemoteKey returns the other peer's public key, which it proved it owns.
-func (c *Conn) RemoteKey() key.PublicKey { return c.remote }
-
-// Protocol returns the protocol both sides agreed on.
-func (c *Conn) Protocol() string { return c.protocol }
-
-// Direct reports whether data currently goes straight to the peer instead of
-// through a relay. This can change at any time: connections usually start on
-// a relay and move to a direct path some moments later, if there is one. They
-// go back to the relay if that path stops working.
-func (c *Conn) Direct() bool {
-	addr, relayed := c.quic.RemoteAddr().(peerAddr)
-	return !relayed || c.packets.isDirect(addr)
+func (c *Conn) setDeadline(set func(time.Time) error, t time.Time) error {
+	c.deadlineMu.Lock()
+	defer c.deadlineMu.Unlock()
+	if c.closed { // Close needs the one it set
+		return net.ErrClosed
+	}
+	return set(t)
 }
 
-// Context ends when the connection does, whichever side closed it.
-func (c *Conn) Context() context.Context { return c.quic.Context() }
+func (c *Conn) SetDeadline(t time.Time) error     { return c.setDeadline(c.data.SetDeadline, t) }
+func (c *Conn) SetReadDeadline(t time.Time) error { return c.setDeadline(c.data.SetReadDeadline, t) }
+func (c *Conn) SetWriteDeadline(t time.Time) error {
+	return c.setDeadline(c.data.SetWriteDeadline, t)
+}
 
-// OpenStream opens a stream. The other side only notices it, and returns
-// from AcceptStream, once something is written to it.
-func (c *Conn) OpenStream(ctx context.Context) (*Stream, error) {
-	s, err := c.quic.OpenStreamSync(ctx)
+// Listener accepts connections for one protocol. It is a net.Listener, so it
+// works with http.Serve and anything else that uses one.
+type Listener struct {
+	sessions *SessionListener
+	ready    chan *Conn
+	owner    *owner // of a private endpoint, or nil
+}
+
+var _ net.Listener = (*Listener)(nil)
+
+func newListener(sessions *SessionListener) *Listener {
+	l := &Listener{sessions: sessions, ready: make(chan *Conn)}
+	go l.run()
+	return l
+}
+
+// run prepares connections in the background, so that a slow one doesn't
+// keep others from being accepted.
+func (l *Listener) run() {
+	slots := make(chan struct{}, acceptBacklog)
+	for {
+		s, err := l.sessions.Accept(context.Background())
+		if err != nil {
+			return // closed
+		}
+		select {
+		case slots <- struct{}{}:
+		case <-l.sessions.done:
+			s.refuse()
+			return
+		}
+		go func() {
+			defer func() { <-slots }()
+			l.prepare(s)
+		}()
+	}
+}
+
+func (l *Listener) prepare(s *Session) {
+	ctx, cancel := context.WithTimeout(s.Context(), setupTimeout)
+	defer cancel()
+	c, err := acceptConn(ctx, s)
 	if err != nil {
-		return nil, err
+		s.refuse()
+		return
 	}
-	return &Stream{s, c}, nil
+	select {
+	case l.ready <- c:
+	case <-l.sessions.done:
+		s.refuse()
+	case <-s.Context().Done():
+	}
 }
 
-// AcceptStream waits for the other side to open a stream. After the
-// connection is closed by either side, the error matches net.ErrClosed.
-func (c *Conn) AcceptStream(ctx context.Context) (*Stream, error) {
-	s, err := c.quic.AcceptStream(ctx)
+// Accept waits for the next connection. It is always a *Conn, see AcceptConn.
+// After the listener is closed, the error matches net.ErrClosed.
+func (l *Listener) Accept() (net.Conn, error) {
+	c, err := l.AcceptConn()
 	if err != nil {
-		return nil, err
+		return nil, err // a nil *Conn would not be a nil net.Conn
 	}
-	return &Stream{s, c}, nil
+	return c, nil
 }
 
-// Close ends the connection immediately. Data the other side has not
-// received yet is lost, so the side that reads last should be the one to
-// close, once it has everything it expects.
-func (c *Conn) Close() error {
-	err := c.quic.CloseWithError(codeOK, "")
-	if c.owned != nil {
-		c.owned.Close()
+// AcceptConn is like Accept, for programs that need what only a Conn has.
+// Anyone who knows this peer's key can connect: use Conn.RemoteKey to decide
+// who to talk to.
+func (l *Listener) AcceptConn() (*Conn, error) {
+	select {
+	case <-l.sessions.done:
+		return nil, l.sessions.closedError()
+	default:
 	}
-	return err
+	select {
+	case c := <-l.ready:
+		if !l.owner.add(c) {
+			c.session.refuse()
+			return nil, net.ErrClosed
+		}
+		return c, nil
+	case <-l.sessions.done:
+		return nil, l.sessions.closedError()
+	}
 }
 
-// Stream is a reliable, ordered stream of bytes in both directions. It is a
-// net.Conn, so it works with anything that uses one.
-type Stream struct {
-	quic *quic.Stream
-	conn *Conn
+// Key returns the public key that peers must dial.
+func (l *Listener) Key() key.PublicKey { return l.sessions.Key() }
+
+// Addr returns the public key that peers must dial, as an address.
+func (l *Listener) Addr() net.Addr { return peerAddr{key: l.Key()} }
+
+// Close stops accepting. Connections already accepted stay open.
+func (l *Listener) Close() error {
+	l.sessions.Close()
+	l.owner.release(l)
+	return nil
 }
 
-var _ net.Conn = (*Stream)(nil)
+// owner closes an endpoint that Dial or Listen created, once nothing uses it
+// anymore. A nil owner does nothing: the application closes the endpoint.
+type owner struct {
+	endpoint *Endpoint
 
-// Read returns io.EOF once the other side finished writing.
-func (s *Stream) Read(b []byte) (int, error) { return s.quic.Read(b) }
-
-// Write sends data, waiting if the other side is reading too slowly.
-func (s *Stream) Write(b []byte) (int, error) { return s.quic.Write(b) }
-
-// CloseWrite tells the other side there is no more data, so it reads io.EOF.
-// Reading still works. It must not be called at the same time as Write.
-func (s *Stream) CloseWrite() error { return s.quic.Close() }
-
-// Close finishes writing, as CloseWrite does, and stops reading. Data already
-// written is still delivered while the connection stays open.
-func (s *Stream) Close() error {
-	s.quic.CancelRead(0)
-	return s.quic.Close()
+	mu    sync.Mutex
+	users map[any]struct{}
 }
 
-// LocalAddr returns this peer's public key as an address.
-func (s *Stream) LocalAddr() net.Addr { return peerAddr{key: s.conn.local} }
+func newOwner(e *Endpoint, listener any) *owner {
+	o := &owner{endpoint: e, users: make(map[any]struct{})}
+	if listener != nil {
+		o.users[listener] = struct{}{}
+	}
+	return o
+}
 
-// RemoteAddr returns the other peer's public key as an address.
-func (s *Stream) RemoteAddr() net.Addr { return peerAddr{key: s.conn.remote} }
+// add makes c a user until it is closed or lost. It reports false if the
+// endpoint is already closing.
+func (o *owner) add(c *Conn) bool {
+	if o == nil {
+		return true
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.users == nil {
+		return false
+	}
+	o.users[c] = struct{}{}
+	c.owner = o
+	context.AfterFunc(c.session.Context(), func() { o.release(c) })
+	return true
+}
 
-func (s *Stream) SetDeadline(t time.Time) error      { return s.quic.SetDeadline(t) }
-func (s *Stream) SetReadDeadline(t time.Time) error  { return s.quic.SetReadDeadline(t) }
-func (s *Stream) SetWriteDeadline(t time.Time) error { return s.quic.SetWriteDeadline(t) }
+// release returns after the endpoint is closed, if this was the last user.
+func (o *owner) release(user any) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	delete(o.users, user)
+	last := len(o.users) == 0
+	if last {
+		o.users = nil
+	}
+	o.mu.Unlock()
+	if last {
+		o.endpoint.Close()
+	}
+}

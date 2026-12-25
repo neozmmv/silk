@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"log"
@@ -11,28 +10,23 @@ import (
 )
 
 func main() {
-	ctx := context.Background()
-
 	ln, err := silk.Listen("file/1")
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer ln.Close()
 	fmt.Println("my key:", ln.Key())
 
-	conn, err := ln.Accept(ctx)
+	conn, err := ln.Accept()
 	if err != nil {
 		log.Fatal(err)
 	}
-	stream, err := conn.AcceptStream(ctx)
-	if err != nil {
-		log.Fatal(err)
-	}
+	defer conn.Close()
+
 	file, err := os.Create(os.Args[1])
 	if err != nil {
 		log.Fatal(err)
 	}
-	size, err := io.Copy(file, stream)
+	size, err := io.Copy(file, conn)
 	if err != nil {
 		log.Fatal(err)
 	}
