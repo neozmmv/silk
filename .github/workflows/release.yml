@@ -1,0 +1,96 @@
+name: Release
+
+# Releases the library and the relay image together, with the same version.
+#
+# Run it from the Actions tab. For a Go library, creating the tag is what
+# publishes it, and a published version can't be changed. So the tag is
+# created last, once everything else worked.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, like v0.1.0 or v0.2.0-rc.1"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+
+env:
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with tags
+      - name: Check the version
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          [ "$GITHUB_REF" = refs/heads/master ] || fail "releases are made from master"
+          # From v2 on, Go needs the major version in the module path.
+          [[ "$VERSION" =~ ^v[01]\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]] ||
+            fail "'$VERSION' is not a version like v0.1.0 or v0.2.0-rc.1"
+          ! git rev-parse -q --verify "refs/tags/$VERSION" || fail "$VERSION already exists"
+
+  ci:
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  image:
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # v0.1.0 gives the tags 0.1.0, 0.1 and latest. Pre-releases like
+      # v0.2.0-rc.1 only get their own.
+      - uses: docker/metadata-action@v6
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/silk-relay
+          tags: |
+            type=semver,pattern={{version}},value=${{ inputs.version }}
+            type=semver,pattern={{major}}.{{minor}},value=${{ inputs.version }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: VERSION=${{ inputs.version }}
+
+  library:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Create the tag and the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prerelease=()
+          [[ "$VERSION" != *-* ]] || prerelease=(--prerelease)
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "$VERSION" --generate-notes "${prerelease[@]}"
+      - name: Make it show up on pkg.go.dev
+        continue-on-error: true # it also happens when someone first uses it
+        run: curl -fsS --retry 5 --retry-all-errors "https://proxy.golang.org/github.com/${GITHUB_REPOSITORY}/@v/${VERSION}.info"
