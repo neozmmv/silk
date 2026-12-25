@@ -95,10 +95,14 @@ be dialed again.
 
 ## Running a relay
 
+You only need Docker and the compose file:
+
 ```sh
-cd deploy
+curl -O https://raw.githubusercontent.com/neozmmv/silk/master/deploy/compose.yaml
 docker compose up -d
 ```
+
+To update it later, run `docker compose pull && docker compose up -d`.
 
 The relay now listens on `127.0.0.1:8080` over plain HTTP. Clients only accept
 https, so point your existing reverse proxy at it. The proxy must handle the
@@ -133,25 +137,32 @@ If your proxy runs in Docker, `127.0.0.1` is the proxy's own container. Put
 both containers on the same Docker network and use `http://relay:8080`.
 
 Relays are open: any silk peer that knows the URL can use yours. Limit what
-that can cost you in `deploy/.env`.
+that can cost you with a `.env` file next to `compose.yaml`.
 
-Then check it from the repository root, on any machine:
+Then check it, from any machine:
 
 ```sh
-go run ./cmd/silk-relay verify https://relay.example.com
+docker run --rm ghcr.io/neozmmv/silk-relay verify https://relay.example.com
 ```
 
-To change the port or limits, see `deploy/.env.example`.
+For the port, limits and other settings, see
+[deploy/.env.example](deploy/.env.example).
 
 ### Building the image
 
+To run a relay built from this repository:
+
 ```sh
-docker buildx bake                 # this machine's architecture
-docker buildx bake release --push  # amd64 and arm64, pushed to the registry
+cd deploy
+docker compose -f compose.yaml -f compose.build.yaml up -d --build
 ```
 
-Set `IMAGE` and `TAG` to change the image name, and `VERSION` to set the version
-shown on the root page, for example `VERSION=v0.1.0 TAG=v0.1.0`.
+`docker buildx bake` only builds the image. Set `IMAGE`, `TAG` and `VERSION` to
+change its name and the version on its root page.
 
-After updating the code, rebuild a Compose deployment with
-`docker compose up -d --build`.
+## Releasing
+
+The library and the relay image are released together, with the same version.
+In the Actions tab, run **Release** on `master` with a version like `v0.1.0`. It
+runs all checks, publishes the image to `ghcr.io/neozmmv/silk-relay`, and then
+creates the tag that publishes the library.

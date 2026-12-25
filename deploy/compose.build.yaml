@@ -1,0 +1,10 @@
+# Builds the relay from this repository instead of downloading it:
+#
+#   docker compose -f compose.yaml -f compose.build.yaml up -d --build
+services:
+  relay:
+    image: silk-relay:local
+    build:
+      context: ..
+      args:
+        VERSION: ${SILK_VERSION:-dev}

@@ -3,10 +3,6 @@
 services:
   relay:
     image: ${SILK_IMAGE:-ghcr.io/neozmmv/silk-relay:latest}
-    build:
-      context: ..
-      args:
-        VERSION: ${SILK_VERSION:-dev}
     restart: unless-stopped
     ports:
       - "${SILK_BIND:-127.0.0.1:8080}:8080"
