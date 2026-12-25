@@ -79,7 +79,7 @@ func TestServe(t *testing.T) {
 	}
 
 	status, body := get(t, "http://"+addr+"/")
-	want := fmt.Sprintf("silk relay\nversion: %s\nprotocol: %d\n", version, proto.Version)
+	want := fmt.Sprintf(`{"service":"silk-relay","version":%q,"protocol":%d}`+"\n", version, proto.Version)
 	if status != http.StatusOK || body != want {
 		t.Fatalf("root page: got %d %q, want 200 %q", status, body, want)
 	}

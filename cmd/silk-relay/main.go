@@ -14,6 +14,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -106,6 +107,13 @@ func positiveInt(getenv func(string) string, name string, def int) (int, error) 
 	return n, nil
 }
 
+// info is what the root page returns.
+type info struct {
+	Service  string `json:"service"`
+	Version  string `json:"version"`  // software release
+	Protocol int    `json:"protocol"` // relay protocol, which clients must match
+}
+
 // serve runs the relay on ln until ctx ends, then disconnects everyone.
 func serve(ctx context.Context, ln net.Listener, cfg config) error {
 	relaySrv := relay.NewServer(
@@ -116,7 +124,8 @@ func serve(ctx context.Context, ln net.Listener, cfg config) error {
 	mux.Handle(relay.Path, relaySrv)
 	// {$} matches only "/" itself, so unknown paths still get a 404.
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprintf(w, "silk relay\nversion: %s\nprotocol: %d\n", version, proto.Version)
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(info{Service: "silk-relay", Version: version, Protocol: proto.Version})
 	})
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprintln(w, "ok")

@@ -12,8 +12,8 @@ docker compose up -d
 
 The relay now listens on `127.0.0.1:8080` over plain HTTP. Clients only accept
 https, so point your existing reverse proxy at it. The proxy must handle the
-certificate and allow WebSockets on `/relay`. The root page, `/`, shows that
-this is a silk relay and its version.
+certificate and allow WebSockets on `/relay`. The root page, `/`, returns
+JSON identifying the silk relay and its version.
 
 nginx, inside the `server` block of your https site:
 
