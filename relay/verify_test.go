@@ -16,6 +16,7 @@ func TestParseURL(t *testing.T) {
 		"https://relay.example.com":        "https://relay.example.com/relay",
 		"https://relay.example.com/":       "https://relay.example.com/relay",
 		"https://relay.example.com:8443":   "https://relay.example.com:8443/relay",
+		"https://Relay.Example.com:443":    "https://relay.example.com/relay",
 		"https://example.com/custom/relay": "https://example.com/custom/relay",
 	}
 	for in, want := range valid {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -52,6 +53,8 @@ func ParseURL(raw string) (*url.URL, error) {
 	if u.Path == "" || u.Path == "/" {
 		u.Path = Path
 	}
+	// One spelling per relay, so that URLs can be compared.
+	u.Host = strings.TrimSuffix(strings.ToLower(u.Host), ":443")
 	return u, nil
 }
 
