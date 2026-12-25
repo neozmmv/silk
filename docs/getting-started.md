@@ -14,32 +14,78 @@ In a Go module:
 go get github.com/neozmmv/silk@latest
 ```
 
-## 2. Listen
+## 2. Say hello
+
+This program waits for a message. Save it as `listen/main.go`:
+
+<<< ../examples/hello/listen/main.go{go}
+
+This one sends it. Save it as `dial/main.go`:
+
+<<< ../examples/hello/dial/main.go{go}
+
+Run the first one. It prints its key and waits:
+
+```sh
+go run ./listen
+```
+
+In another terminal, or on another computer in the same network, give that key to
+the second one:
+
+```sh
+go run ./dial <key>
+```
+
+The first terminal shows `hello from silk!`.
+
+### What just happened
+
+| Line | What it does |
+|---|---|
+| `silk.Listen("hello/1")` | Waits for others. `"hello/1"` is a name you choose, and both sides must use the same one. |
+| `ln.Key()` | The key that others dial, instead of an address. |
+| `silk.Dial(ctx, peer, "hello/1")` | Finds the owner of the key and connects, encrypted. |
+| `OpenStream`, `AcceptStream` | A stream is where data flows. A connection can have many. |
+| `CloseWrite` | Says "that was everything", so the other side stops reading. |
+
+## 3. Send a file
+
+A file works like a string. Only the highlighted lines are different: they use another
+protocol name, and copy a file instead of a piece of text.
+
+**Receive**, in `receive/main.go`:
+
+<<< ../examples/file/receive/main.go#main{3,9-11 go}
+
+**Send**, in `send/main.go`:
+
+<<< ../examples/file/send/main.go#main{4,6,7 go}
+
+```sh
+go run ./receive photo.jpg          # prints a key
+go run ./send <key> photo.jpg       # on the other computer
+```
+
+Full programs: [receive](https://github.com/neozmmv/silk/blob/master/examples/file/receive/main.go)
+and [send](https://github.com/neozmmv/silk/blob/master/examples/file/send/main.go). The
+[file sharing guide](./guides#send-a-file) turns this into a small tool that serves many
+people and never overwrites files.
+
+## Coming from `net`?
+
+A server that handles many callers looks the way you'd expect. This is the standard
+library:
+
+<<< ./snippets/snippets.go#net-listen{go}
+
+And this is silk:
 
 <<< ./snippets/snippets.go#silk-listen{go}
 
-- `"greet/1"` is a name you choose for what your program speaks. Both sides must
-  use the same one.
-- `ln.Key()` is what the other side needs. It looks like
-  `jnqxx3qofcz5f6pu7jqzpmh3pzjnlpecwvfq4odrubc2ir5v4n7q`. It isn't secret, so you
-  can send it in a message.
-- A connection carries **streams**, and each stream is a `net.Conn`. This one is
-  handled by a normal function that knows nothing about silk:
+Both use the same function, which knows nothing about silk:
 
 <<< ./snippets/snippets.go#greet{go}
-
-## 3. Dial
-
-Turn the text into a key:
-
-<<< ./snippets/snippets.go#parse{go}
-
-Then connect and talk:
-
-<<< ./snippets/snippets.go#silk-dial{go}
-
-That's all. Encryption, finding the peer and getting through routers happen inside
-`Dial`.
 
 ## Everything that uses `net.Conn` works
 
@@ -51,22 +97,6 @@ Or make HTTP requests to a peer:
 
 <<< ./snippets/snippets.go#http{go}
 
-## Try it without writing code
-
-This sends a file from one computer to another. On the first one:
-
-```sh
-go run github.com/neozmmv/silk/examples/silksend@master send photo.jpg
-```
-
-It prints a key. On the second one, in the same network:
-
-```sh
-go run github.com/neozmmv/silk/examples/silksend@master get <key> photo.jpg
-```
-
-The whole program is [explained in the guides](./guides#send-a-file).
-
 ## Before you use it for real
 
 ::: warning Across different networks you need a relay
@@ -75,7 +105,7 @@ first. silk comes with one for testing and development only, so
 [host your own](./relay) and give it to the listener:
 
 ```go
-ln, err := silk.Listen("greet/1", silk.WithRelay("https://relay.example.com"))
+ln, err := silk.Listen("hello/1", silk.WithRelay("https://relay.example.com"))
 ```
 
 The dialer finds it by itself.

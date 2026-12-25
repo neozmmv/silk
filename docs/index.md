@@ -29,9 +29,51 @@ features:
     link: /relay
 ---
 
-## If you know `net.Dial`, you know silk
+## Say hello
 
-The program that connects:
+<div class="compare">
+<div>
+
+**One computer listens**
+
+<<< ../examples/hello/listen/main.go#main{go}
+
+</div>
+<div>
+
+**The other one dials its key**
+
+<<< ../examples/hello/dial/main.go#main{go}
+
+</div>
+</div>
+
+The listener prints `hello from silk!`. `must` stops the program if there is an error.
+
+## Send a file
+
+The same programs, with only the highlighted lines changed:
+
+<div class="compare">
+<div>
+
+**One computer receives**
+
+<<< ../examples/file/receive/main.go#main{3,9-11 go}
+
+</div>
+<div>
+
+**The other one sends**
+
+<<< ../examples/file/send/main.go#main{4,6,7 go}
+
+</div>
+</div>
+
+[Run them yourself](./getting-started) in a few minutes.
+
+## If you know `net.Dial`, you know silk
 
 <div class="compare">
 <div>
@@ -50,28 +92,8 @@ The program that connects:
 </div>
 </div>
 
-And the one that waits:
-
-<div class="compare">
-<div>
-
-**Standard library**
-
-<<< ./snippets/snippets.go#net-listen{go}
-
-</div>
-<div>
-
-**silk**
-
-<<< ./snippets/snippets.go#silk-listen{go}
-
-</div>
-</div>
-
-Both call the same `greet(c net.Conn)`, because **a silk stream is a `net.Conn`**. Code
-you already have for TCP works on it, and so do `io.Copy`, `encoding/json` and
-`net/http`.
+The rest is familiar too: **a silk stream is a `net.Conn`**. Code you already have for
+TCP works on it, and so do `io.Copy`, `encoding/json` and `net/http`.
 
 | | `net` | `silk` |
 |---|---|---|
@@ -84,8 +106,7 @@ you already have for TCP works on it, and so do `io.Copy`, `encoding/json` and
 
 ## What you can build
 
-- **[Send a file](./guides#send-a-file)** straight to someone, without uploading it
-  anywhere first
+- **[A file sharing tool](./guides#send-a-file)**, without uploading anything first
 - **[Chat](./guides#build-a-chat)** between two terminals
 - **[Share a port](./guides#share-a-port)**, to reach SSH or a web server at home
 - **[A small mesh](./guides#build-a-small-mesh)**, where everyone is connected to

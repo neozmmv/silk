@@ -6,6 +6,7 @@ programs use `@master`, so they are always the ones shown here.
 ## Send a file
 
 This sends a file straight to another computer, without uploading it anywhere first.
+For the shortest possible version, see [Getting started](./getting-started#_3-send-a-file).
 
 ```sh
 go install github.com/neozmmv/silk/examples/silksend@master

@@ -224,14 +224,6 @@ func silkDial(ctx context.Context, peerKey key.PublicKey) error {
 	return err
 }
 
-func parse(text string) error {
-	// #region parse
-	peerKey, err := key.ParsePublicKey(text)
-	// #endregion parse
-	_ = peerKey
-	return err
-}
-
 func useJSON(stream *silk.Stream) error {
 	// #region json
 	type message struct{ From, Text string }
