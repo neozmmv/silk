@@ -1,7 +1,30 @@
 # silk
 
 Connections between peers identified by public key, for Go. Work in progress:
-the relay works, the client library does not exist yet.
+peers connect through a relay. Finding peers without a shared relay, and
+direct connections, are not implemented yet.
+
+## Usage
+
+```go
+// Peer A keeps its key in a file and shares the public part.
+k, err := key.LoadOrGenerate("silk.key")
+ln, err := silk.Listen("myapp/1", silk.RelayOnly("https://relay.example.com"), silk.WithKey(k))
+conn, err := ln.Accept(ctx)
+stream, err := conn.AcceptStream(ctx)
+
+// Peer B dials A's public key.
+conn, err := silk.Dial(ctx, peerKey, "myapp/1", silk.RelayOnly("https://relay.example.com"))
+stream, err := conn.OpenStream(ctx) // a net.Conn
+```
+
+Connections are QUIC, encrypted end to end: the relay can't read them. Anyone
+who knows a key can dial it, so check `conn.RemoteKey()` if that matters.
+
+Programs that open many connections should create one endpoint with `silk.Bind`
+and use its `Dial` and `Listen` methods.
+
+[examples/echo](examples/echo/main.go) is a complete program.
 
 ## Running a relay
 
