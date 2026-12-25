@@ -89,36 +89,68 @@ func sessionListen(ctx context.Context, ep *silk.Endpoint) error {
 	return err
 }
 
-func lanPreset() (*silk.Listener, error) {
+func defaultPreset(peerKey string) {
+	// #region default
+	// One side
+	ln, err := silk.Listen("myapp/1", silk.WithRelay("https://relay.example.com"))
+
+	// The other side
+	conn, err := silk.Dial(peerKey, "myapp/1")
+	// #endregion default
+	_, _, _ = ln, conn, err
+}
+
+func lanPreset(peerKey string) {
 	// #region lan
+	// One side
 	ln, err := silk.Listen("myapp/1", silk.LAN())
+
+	// The other side
+	conn, err := silk.Dial(peerKey, "myapp/1", silk.LAN())
 	// #endregion lan
-	return ln, err
+	_, _, _ = ln, conn, err
 }
 
-func dhtonlyPreset() (*silk.Listener, error) {
+func dhtonlyPreset(peerKey string) {
 	// #region dhtonly
+	// One side
 	ln, err := silk.Listen("myapp/1", silk.DHTOnly(),
-		silk.WithRelay("https://relay.example.com")) // only needed to listen
+		silk.WithRelay("https://relay.example.com"))
+
+	// The other side
+	conn, err := silk.Dial(peerKey, "myapp/1", silk.DHTOnly())
 	// #endregion dhtonly
-	return ln, err
+	_, _, _ = ln, conn, err
 }
 
-func relayonlyPreset() (*silk.Listener, error) {
+func relayonlyPreset(peerKey string) {
 	// #region relayonly
+	// One side
 	ln, err := silk.Listen("myapp/1", silk.RelayOnly("https://relay.example.com"))
+
+	// The other side
+	conn, err := silk.Dial(peerKey, "myapp/1", silk.RelayOnly("https://relay.example.com"))
 	// #endregion relayonly
-	return ln, err
+	_, _, _ = ln, conn, err
 }
 
-func minimalPreset() (*silk.Listener, error) {
+func minimalPreset(peerKey string) {
 	// #region minimal
-	ln, err := silk.Listen("myapp/1", silk.Minimal(),
+	// Only the local network and your own servers, but with direct connections.
+	opts := []silk.Option{
+		silk.Minimal(),
 		silk.WithLookup(silk.MDNS(), silk.Pkarr("https://pkarr.example.com")),
 		silk.WithRelay("https://relay.example.com"),
-		silk.WithHolePunching(true))
+		silk.WithHolePunching(true),
+	}
+
+	// One side
+	ln, err := silk.Listen("myapp/1", opts...)
+
+	// The other side
+	conn, err := silk.Dial(peerKey, "myapp/1", opts...)
 	// #endregion minimal
-	return ln, err
+	_, _, _ = ln, conn, err
 }
 
 func allow(friendKey string, handle func(net.Conn)) error {

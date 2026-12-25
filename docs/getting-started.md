@@ -69,6 +69,27 @@ The
 [file sharing guide](./guides#send-a-file) turns this into a small tool that serves many
 people and never overwrites files.
 
+## 4. Choose how peers connect
+
+Without any options, silk looks for peers everywhere and works across networks. A
+**preset** changes that with one word:
+
+```go
+ln, err := silk.Listen("myapp/1", silk.LAN())        // one side
+conn, err := silk.Dial(peerKey, "myapp/1", silk.LAN()) // the other side
+```
+
+| Preset | Use it when |
+|---|---|
+| `Default()` | You want it to work anywhere. |
+| `LAN()` | Everything is on one network, maybe without internet. |
+| `DHTOnly()` | You don't want to depend on particular servers to find peers. |
+| `RelayOnly(urls...)` | Peers should never see each other's IP address. |
+| `Minimal()` | You want to choose every part yourself. |
+
+Use the same preset on both sides. [Presets and options](./presets) explains each one, and
+what else you can change.
+
 ## It works with `net/http`
 
 `silk.Listen` returns a `net.Listener`, so Go's web server runs on it. This one shares

@@ -3,6 +3,9 @@
 A **preset** chooses how peers are found and reached. **Options** then change
 single things. Presets go first, because they replace what came before them.
 
+Give them to `silk.Listen`, `silk.Dial` or `silk.Bind`, after the other arguments. Use
+the same preset on both sides, so that they look for each other in the same places.
+
 ## Which preset?
 
 | Preset | Use it when |
@@ -33,31 +36,41 @@ A listener that doesn't choose a relay uses `silk.DefaultRelays`, currently
 has limits, and may be slow, change or stop at any time.
 :::
 
-<<< ./snippets/snippets.go#relays{go}
+<<< ./snippets/snippets.go#default{go}
 
 Programs that only dial don't need a relay. They use the listener's.
 
 ### LAN
 
+Peers find each other and connect without any server. Nothing leaves the local network.
+
 <<< ./snippets/snippets.go#lan{go}
 
 ### DHTOnly
+
+Peers are found only through the BitTorrent DHT, which takes a few seconds. The listener
+needs a relay, so that others can reach it.
 
 <<< ./snippets/snippets.go#dhtonly{go}
 
 ### RelayOnly
 
-Both peers must have at least one relay in common, because nothing is published.
+All traffic goes through your relays, so peers never learn each other's IP address.
+Nothing is published, so both sides must have at least one relay in common.
 
 <<< ./snippets/snippets.go#relayonly{go}
 
 ### Minimal
+
+Starts with nothing, and you add what you want.
 
 <<< ./snippets/snippets.go#minimal{go}
 
 Without `WithRelay` or a lookup, `Bind` returns `ErrNoRelay`.
 
 ## Options
+
+Options go after the preset, or alone to change the default.
 
 | Option | What it does |
 |---|---|

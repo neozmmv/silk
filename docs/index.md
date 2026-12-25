@@ -106,6 +106,26 @@ The same two programs as above. Only the highlighted lines are different:
 </div>
 </div>
 
+## Choose how peers connect
+
+Without any options, silk looks for peers everywhere and works across networks. A
+**preset** changes that with one word:
+
+```go
+ln, err := silk.Listen("myapp/1", silk.LAN())        // one side
+conn, err := silk.Dial(peerKey, "myapp/1", silk.LAN()) // the other side
+```
+
+| Preset | Use it when |
+|---|---|
+| `Default()` | You want it to work anywhere. |
+| `LAN()` | Everything is on one network, maybe without internet. |
+| `DHTOnly()` | You don't want to depend on particular servers to find peers. |
+| `RelayOnly(urls...)` | Peers should never see each other's IP address. |
+| `Minimal()` | You want to choose every part yourself. |
+
+[Presets and options](./presets) explains each one.
+
 ## What you can build
 
 - **[A file sharing tool](./guides#send-a-file)**, without uploading anything first
