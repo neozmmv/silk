@@ -35,17 +35,25 @@ The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 255 byt
 
 ## Records
 
-A listener publishes a DNS message with TXT records at `_silk.<key>`, one for each
-relay:
+A listener publishes a small signed note, the **record**, that says which relays it uses.
+It goes to the DHT and to pkarr servers.
+
+::: info It looks like DNS, but it isn't in the DNS
+The record is written in the format of a DNS message, because that's what
+[pkarr](https://pkarr.org) uses. silk doesn't publish anything in the public DNS. No
+domain or DNS provider is involved, and normal DNS servers don't know these records.
+:::
+
+Inside are TXT entries with the name `_silk.<key>`, one for each relay:
 
 ```txt
 relay=https://relay.example.com/relay
 ```
 
-Here the key is written in z-base-32, as pkarr requires. The message is signed with
-the listener's key together with a timestamp in microseconds, which also tells newer
-records from older ones. It is a mutable item of the DHT, so the DHT and pkarr servers
-hold the same data.
+Here the key is written in z-base-32, as pkarr requires. The record is signed with the
+listener's key together with a timestamp in microseconds, which also tells newer records
+from older ones. In the DHT it is stored as a mutable item, and pkarr servers hold the same
+bytes.
 
 - Up to 4 relays, and no IP addresses.
 - Published again every hour, or a minute after a failure.

@@ -39,7 +39,7 @@ func (t table) Resolve(ctx context.Context, pk key.PublicKey) (lookup.Info, erro
 	}
 }
 
-// Streams must work the way the docs claim: with greet, JSON and HTTP.
+// Streams must work the way the docs claim: with JSON and HTTP.
 func TestStreamsAreConns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -76,23 +76,9 @@ func TestStreamsAreConns(t *testing.T) {
 		return out, in
 	}
 
-	out, in := pair("greet/1")
-	go func() {
-		if s, err := in.AcceptStream(ctx); err == nil {
-			greet(s)
-		}
-	}()
+	out, in := pair("json/1")
 	s, err := out.OpenStream(ctx)
 	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Fprintln(s, "gopher")
-	if reply, err := bufio.NewReader(s).ReadString('\n'); err != nil || reply != "hello, gopher\n" {
-		t.Errorf("greet: %q, %v", reply, err)
-	}
-
-	out, in = pair("json/1")
-	if s, err = out.OpenStream(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := useJSON(s); err != nil {

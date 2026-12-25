@@ -51,41 +51,35 @@ The first terminal shows `hello from silk!`.
 
 ## 3. Send a file
 
-A file works like a string. Only the highlighted lines are different: they use another
-protocol name, and copy a file instead of a piece of text.
+A file works like a string. Only the highlighted lines are different.
 
-**Receive**, in `receive/main.go`:
+This receives the file. Save it as `receive/main.go`:
 
-<<< ../examples/file/receive/main.go#main{3,9-11 go}
+<<< ../examples/file/receive/main.go{8,16,31-39 go}
 
-**Send**, in `send/main.go`:
+This sends it. Save it as `send/main.go`:
 
-<<< ../examples/file/send/main.go#main{4,6,7 go}
+<<< ../examples/file/send/main.go{5,21,29-36 go}
 
 ```sh
 go run ./receive photo.jpg          # prints a key
 go run ./send <key> photo.jpg       # on the other computer
 ```
 
-Full programs: [receive](https://github.com/neozmmv/silk/blob/master/examples/file/receive/main.go)
-and [send](https://github.com/neozmmv/silk/blob/master/examples/file/send/main.go). The
+The
 [file sharing guide](./guides#send-a-file) turns this into a small tool that serves many
 people and never overwrites files.
 
 ## Coming from `net`?
 
-A server that handles many callers looks the way you'd expect. This is the standard
-library:
+The programs above handle one caller. A server that handles many looks the way you'd
+expect. This one, with the standard library, answers everyone who sends their name:
 
-<<< ./snippets/snippets.go#net-listen{go}
+<<< ./snippets/netserver/main.go{go}
 
-And this is silk:
+And this is the same server with silk. The function `greet` hasn't changed at all:
 
-<<< ./snippets/snippets.go#silk-listen{go}
-
-Both use the same function, which knows nothing about silk:
-
-<<< ./snippets/snippets.go#greet{go}
+<<< ./snippets/silkserver/main.go{go}
 
 ## Everything that uses `net.Conn` works
 

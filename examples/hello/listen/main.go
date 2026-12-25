@@ -10,24 +10,26 @@ import (
 )
 
 func main() {
-	// #region main
 	ctx := context.Background()
 
-	ln := must(silk.Listen("hello/1"))
-	defer ln.Close()
-	fmt.Println("my key:", ln.Key())
-
-	conn := must(ln.Accept(ctx))
-	stream := must(conn.AcceptStream(ctx))
-	text := must(io.ReadAll(stream))
-	fmt.Println(string(text))
-	// #endregion main
-}
-
-// must stops the program if something went wrong.
-func must[T any](value T, err error) T {
+	ln, err := silk.Listen("hello/1")
 	if err != nil {
 		log.Fatal(err)
 	}
-	return value
+	defer ln.Close()
+	fmt.Println("my key:", ln.Key())
+
+	conn, err := ln.Accept(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	stream, err := conn.AcceptStream(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	text, err := io.ReadAll(stream)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(string(text))
 }

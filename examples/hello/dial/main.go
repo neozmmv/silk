@@ -11,23 +11,23 @@ import (
 )
 
 func main() {
-	// #region main
 	ctx := context.Background()
-	peer := must(key.ParsePublicKey(os.Args[1]))
 
-	conn := must(silk.Dial(ctx, peer, "hello/1"))
-	stream := must(conn.OpenStream(ctx))
-	fmt.Fprint(stream, "hello from silk!")
-
-	stream.CloseWrite()     // that was everything
-	<-conn.Context().Done() // wait until it was read
-	// #endregion main
-}
-
-// must stops the program if something went wrong.
-func must[T any](value T, err error) T {
+	// The key that the other program printed.
+	peer, err := key.ParsePublicKey(os.Args[1])
 	if err != nil {
 		log.Fatal(err)
 	}
-	return value
+	conn, err := silk.Dial(ctx, peer, "hello/1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	stream, err := conn.OpenStream(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Fprint(stream, "hello from silk!")
+	stream.CloseWrite()     // that was everything
+	<-conn.Context().Done() // wait until it was read
 }

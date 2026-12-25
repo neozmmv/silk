@@ -11,16 +11,82 @@ Work in progress: the API may still change.
 go get github.com/neozmmv/silk@latest
 ```
 
-```go
-// Peer A keeps its key in a file and shares the public part.
-k, err := key.LoadOrGenerate("silk.key")
-ln, err := silk.Listen("myapp/1", silk.WithKey(k))
-conn, err := ln.Accept(ctx)
-stream, err := conn.AcceptStream(ctx)
+One program waits for a message, and prints the key that others can dial:
 
-// Peer B only needs A's public key.
-conn, err := silk.Dial(ctx, peerKey, "myapp/1")
-stream, err := conn.OpenStream(ctx) // a net.Conn
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"log"
+
+	"github.com/neozmmv/silk"
+)
+
+func main() {
+	ctx := context.Background()
+
+	ln, err := silk.Listen("hello/1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer ln.Close()
+	fmt.Println("my key:", ln.Key())
+
+	conn, err := ln.Accept(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	stream, err := conn.AcceptStream(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+	text, err := io.ReadAll(stream)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Println(string(text))
+}
+```
+
+The other one sends it, knowing only that key:
+
+```go
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+
+	"github.com/neozmmv/silk"
+	"github.com/neozmmv/silk/key"
+)
+
+func main() {
+	ctx := context.Background()
+
+	// The key that the other program printed.
+	peer, err := key.ParsePublicKey(os.Args[1])
+	if err != nil {
+		log.Fatal(err)
+	}
+	conn, err := silk.Dial(ctx, peer, "hello/1")
+	if err != nil {
+		log.Fatal(err)
+	}
+	stream, err := conn.OpenStream(ctx)
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	fmt.Fprint(stream, "hello from silk!")
+	stream.CloseWrite()     // that was everything
+	<-conn.Context().Done() // wait until it was read
+}
 ```
 
 Connections are QUIC, encrypted end to end: relays can't read them. Two things to

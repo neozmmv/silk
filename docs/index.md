@@ -31,69 +31,51 @@ features:
 
 ## Say hello
 
+Two complete programs. The first prints its key and waits for a message:
+
 <div class="compare">
 <div>
 
 **One computer listens**
 
-<<< ../examples/hello/listen/main.go#main{go}
+<<< ../examples/hello/listen/main.go{go}
 
 </div>
 <div>
 
 **The other one dials its key**
 
-<<< ../examples/hello/dial/main.go#main{go}
+<<< ../examples/hello/dial/main.go{go}
 
 </div>
 </div>
 
-The listener prints `hello from silk!`. `must` stops the program if there is an error.
-
-## Send a file
-
-The same programs, with only the highlighted lines changed:
-
-<div class="compare">
-<div>
-
-**One computer receives**
-
-<<< ../examples/file/receive/main.go#main{3,9-11 go}
-
-</div>
-<div>
-
-**The other one sends**
-
-<<< ../examples/file/send/main.go#main{4,6,7 go}
-
-</div>
-</div>
-
-[Run them yourself](./getting-started) in a few minutes.
+That's all there is to it. [Run them yourself](./getting-started) in a few minutes.
 
 ## If you know `net.Dial`, you know silk
+
+Here is the program that dials again, next to one that uses TCP:
 
 <div class="compare">
 <div>
 
 **Standard library**
 
-<<< ./snippets/snippets.go#net-dial{go}
+<<< ./snippets/netdial/main.go{go}
 
 </div>
 <div>
 
 **silk**
 
-<<< ./snippets/snippets.go#silk-dial{go}
+<<< ../examples/hello/dial/main.go{go}
 
 </div>
 </div>
 
-The rest is familiar too: **a silk stream is a `net.Conn`**. Code you already have for
-TCP works on it, and so do `io.Copy`, `encoding/json` and `net/http`.
+There are two differences. You dial a key instead of an address, and you open a stream
+on the connection, because it can have many. **A stream is a `net.Conn`**, so code you
+already have for TCP works on it, and so do `io.Copy`, `encoding/json` and `net/http`.
 
 | | `net` | `silk` |
 |---|---|---|
@@ -103,6 +85,27 @@ TCP works on it, and so do `io.Copy`, `encoding/json` and `net/http`.
 | Encryption | you add TLS and certificates | always on |
 | Who is calling | an IP address | a key they proved they own |
 | Conversations per connection | one | many streams |
+
+## Send a file
+
+The same two programs as above. Only the highlighted lines are different:
+
+<div class="compare">
+<div>
+
+**One computer receives**
+
+<<< ../examples/file/receive/main.go{8,16,31-39 go}
+
+</div>
+<div>
+
+**The other one sends**
+
+<<< ../examples/file/send/main.go{5,21,29-36 go}
+
+</div>
+</div>
 
 ## What you can build
 

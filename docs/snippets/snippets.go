@@ -3,12 +3,10 @@
 package snippets
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"time"
@@ -34,18 +32,19 @@ func saveKey() error {
 	return ln.Close()
 }
 
-func ownRelays(k key.Key) (*silk.Listener, error) {
+func ownRelays() (*silk.Listener, error) {
 	// #region relays
 	ln, err := silk.Listen("myapp/1",
-		silk.WithKey(k),
 		silk.WithRelay("https://relay1.example.com", "https://relay2.example.com"))
 	// #endregion relays
 	return ln, err
 }
 
-func endpoint(ctx context.Context, k key.Key, peer key.PublicKey) error {
+func endpoint(peer key.PublicKey) error {
 	// #region endpoint
-	ep, err := silk.Bind(ctx, silk.WithKey(k))
+	ctx := context.Background()
+
+	ep, err := silk.Bind(ctx)
 	if err != nil {
 		return err
 	}
@@ -59,36 +58,57 @@ func endpoint(ctx context.Context, k key.Key, peer key.PublicKey) error {
 	if err != nil {
 		return err
 	}
+
+	// peer is the public key of someone else.
 	conn, err := ep.Dial(ctx, peer, "chat/1")
 	// #endregion endpoint
 	_, _, _ = chat, files, conn
 	return err
 }
 
-func presets(ctx context.Context, k key.Key) {
+func lanPreset() (*silk.Listener, error) {
 	// #region lan
-	silk.Bind(ctx, silk.LAN(), silk.WithKey(k))
+	ln, err := silk.Listen("myapp/1", silk.LAN())
 	// #endregion lan
+	return ln, err
+}
+
+func dhtonlyPreset() (*silk.Listener, error) {
 	// #region dhtonly
-	silk.Bind(ctx, silk.DHTOnly(), silk.WithKey(k),
-		silk.WithRelay("https://relay.example.com")) // needed to listen
+	ln, err := silk.Listen("myapp/1", silk.DHTOnly(),
+		silk.WithRelay("https://relay.example.com")) // only needed to listen
 	// #endregion dhtonly
+	return ln, err
+}
+
+func relayonlyPreset() (*silk.Listener, error) {
 	// #region relayonly
-	silk.Bind(ctx, silk.RelayOnly("https://relay.example.com"), silk.WithKey(k))
+	ln, err := silk.Listen("myapp/1", silk.RelayOnly("https://relay.example.com"))
 	// #endregion relayonly
+	return ln, err
+}
+
+func minimalPreset() (*silk.Listener, error) {
 	// #region minimal
-	silk.Bind(ctx, silk.Minimal(), silk.WithKey(k),
+	ln, err := silk.Listen("myapp/1", silk.Minimal(),
 		silk.WithLookup(silk.MDNS(), silk.Pkarr("https://pkarr.example.com")),
 		silk.WithRelay("https://relay.example.com"),
 		silk.WithHolePunching(true))
 	// #endregion minimal
-	// #region logger
-	silk.Bind(ctx, silk.WithLogger(slog.New(slog.DiscardHandler)))
-	// #endregion logger
+	return ln, err
 }
 
-func allow(ctx context.Context, ln *silk.Listener, allowed map[key.PublicKey]bool, handle func(*silk.Conn)) error {
+func allow(friend key.PublicKey, handle func(*silk.Conn)) error {
 	// #region allow
+	ctx := context.Background()
+	allowed := map[key.PublicKey]bool{
+		friend: true, // the public key of someone you know
+	}
+
+	ln, err := silk.Listen("myapp/1")
+	if err != nil {
+		return err
+	}
 	for {
 		conn, err := ln.Accept(ctx)
 		if err != nil {
@@ -98,7 +118,7 @@ func allow(ctx context.Context, ln *silk.Listener, allowed map[key.PublicKey]boo
 			conn.Close()
 			continue
 		}
-		go handle(conn)
+		go handle(conn) // your own function
 	}
 	// #endregion allow
 }
@@ -108,6 +128,7 @@ func dialErrors(peer key.PublicKey) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	// peer is the public key you want to reach.
 	conn, err := silk.Dial(ctx, peer, "myapp/1")
 	switch {
 	case errors.Is(err, silk.ErrPeerNotFound):
@@ -124,9 +145,10 @@ func dialErrors(peer key.PublicKey) error {
 	return err
 }
 
-func closed(ctx context.Context, conn *silk.Conn) error {
+func closed(conn *silk.Conn) error {
 	// #region closed
-	stream, err := conn.AcceptStream(ctx)
+	// conn is a connection from Dial or Accept.
+	stream, err := conn.AcceptStream(context.Background())
 	if errors.Is(err, net.ErrClosed) {
 		return nil // the connection was closed, by either side
 	}
@@ -135,92 +157,10 @@ func closed(ctx context.Context, conn *silk.Conn) error {
 	return err
 }
 
-func verify(ctx context.Context) error {
+func verify() error {
 	// #region verify
-	err := relay.Verify(ctx, "https://relay.example.com")
+	err := relay.Verify(context.Background(), "https://relay.example.com")
 	// #endregion verify
-	return err
-}
-
-// The same small server and client, with the standard library and with silk.
-
-// #region greet
-func greet(c net.Conn) {
-	defer c.Close()
-	name, _ := bufio.NewReader(c).ReadString('\n')
-	fmt.Fprintf(c, "hello, %s", name)
-}
-
-// #endregion greet
-
-func netListen() error {
-	// #region net-listen
-	ln, err := net.Listen("tcp", ":9000")
-	if err != nil {
-		return err
-	}
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return err
-		}
-		go greet(conn)
-	}
-	// #endregion net-listen
-}
-
-func silkListen(ctx context.Context) error {
-	// #region silk-listen
-	ln, err := silk.Listen("greet/1")
-	if err != nil {
-		return err
-	}
-	fmt.Println("my key is", ln.Key())
-	for {
-		conn, err := ln.Accept(ctx)
-		if err != nil {
-			return err
-		}
-		go func() {
-			if stream, err := conn.AcceptStream(ctx); err == nil {
-				greet(stream)
-			}
-		}()
-	}
-	// #endregion silk-listen
-}
-
-func netDial() error {
-	// #region net-dial
-	conn, err := net.Dial("tcp", "203.0.113.7:9000")
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-
-	fmt.Fprintln(conn, "gopher")
-	reply, err := bufio.NewReader(conn).ReadString('\n')
-	// #endregion net-dial
-	_ = reply
-	return err
-}
-
-func silkDial(ctx context.Context, peerKey key.PublicKey) error {
-	// #region silk-dial
-	conn, err := silk.Dial(ctx, peerKey, "greet/1")
-	if err != nil {
-		return err
-	}
-	defer conn.Close()
-	stream, err := conn.OpenStream(ctx)
-	if err != nil {
-		return err
-	}
-
-	fmt.Fprintln(stream, "gopher")
-	reply, err := bufio.NewReader(stream).ReadString('\n')
-	// #endregion silk-dial
-	_ = reply
 	return err
 }
 
@@ -228,6 +168,7 @@ func useJSON(stream *silk.Stream) error {
 	// #region json
 	type message struct{ From, Text string }
 
+	// stream comes from OpenStream, as above.
 	err := json.NewEncoder(stream).Encode(message{"ana", "hi!"})
 	// #endregion json
 	return err
@@ -235,6 +176,7 @@ func useJSON(stream *silk.Stream) error {
 
 func useHTTP(conn *silk.Conn) (*http.Response, error) {
 	// #region http
+	// conn comes from silk.Dial, as above.
 	client := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return conn.OpenStream(ctx)
