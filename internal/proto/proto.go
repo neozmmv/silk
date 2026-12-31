@@ -49,6 +49,7 @@ const (
 // FrameType is the first byte of every frame.
 type FrameType byte
 
+// The type of each frame, as listed in the package comment.
 const (
 	TypeServerChallenge FrameType = 0x01
 	TypeClientAuth      FrameType = 0x02
@@ -60,12 +61,19 @@ const (
 	TypePong            FrameType = 0x08
 )
 
-// Errors returned by Decode. They are variables so callers can check them
+// Errors returned by Encode and Decode. They are variables so callers can check them
 // with errors.Is instead of comparing message text.
 var (
-	ErrEmptyFrame      = errors.New("proto: empty frame")
-	ErrUnknownType     = errors.New("proto: unknown frame type")
-	ErrBadLength       = errors.New("proto: bad frame length")
+	// ErrEmptyFrame means there was not even a type byte.
+	ErrEmptyFrame = errors.New("proto: empty frame")
+
+	// ErrUnknownType means the first byte is not the type of any frame.
+	ErrUnknownType = errors.New("proto: unknown frame type")
+
+	// ErrBadLength means the frame is too short or too long for its type.
+	ErrBadLength = errors.New("proto: bad frame length")
+
+	// ErrPayloadTooLarge means the payload exceeds MaxPayloadSize.
 	ErrPayloadTooLarge = errors.New("proto: payload too large")
 )
 
@@ -76,6 +84,7 @@ var (
 // Frame is implemented by every frame struct. It lets Encode accept any
 // frame and Decode return any frame through a single type.
 type Frame interface {
+	// Type returns the first byte of the encoded frame.
 	Type() FrameType
 }
 
@@ -83,14 +92,20 @@ type Frame interface {
 // upgrade. The nonce is random and new for every connection, so a recorded
 // ClientAuth from the past is useless against a new challenge.
 type ServerChallenge struct {
+	// Version is the protocol version of the relay, see the constant Version.
 	Version uint8
-	Nonce   [NonceSize]byte
+
+	// Nonce is what the peer must sign, see AuthMessage.
+	Nonce [NonceSize]byte
 }
 
 // ClientAuth is the peer's answer: "I am Key, and here is the nonce signed
 // with my secret key". The relay checks it with Key.Verify.
 type ClientAuth struct {
-	Key       key.PublicKey
+	// Key is who the peer says it is.
+	Key key.PublicKey
+
+	// Signature is of AuthMessage, made with the secret key of Key.
 	Signature [signatureSize]byte
 }
 
@@ -102,42 +117,67 @@ type ServerAuthOK struct{}
 // field on purpose: the relay fills in the source from the authenticated
 // connection, so a peer cannot lie about who it is.
 type SendPacket struct {
-	Dst     key.PublicKey
+	// Dst is the peer that should receive Payload.
+	Dst key.PublicKey
+
+	// Payload is opaque to the relay, and has at most MaxPayloadSize bytes.
 	Payload []byte
 }
 
 // RecvPacket delivers a Payload that came from Src. Only the relay sends
 // this frame; a relay must reject it if a peer sends one.
 type RecvPacket struct {
-	Src     key.PublicKey
+	// Src is the peer that sent Payload, as authenticated by the relay.
+	Src key.PublicKey
+
+	// Payload is what Src sent, unchanged.
 	Payload []byte
 }
 
 // PeerGone tells the sender that Key is not connected to this relay.
 type PeerGone struct {
+	// Key is the Dst of the packet that was not delivered.
 	Key key.PublicKey
 }
 
 // Ping asks the other side to answer with a Pong carrying the same Data,
 // which proves the connection is alive and measures round-trip time.
 type Ping struct {
+	// Data is chosen by the sender, to recognize the answer.
 	Data [PingDataSize]byte
 }
 
 // Pong answers a Ping, echoing its Data.
 type Pong struct {
+	// Data is the same as in the Ping.
 	Data [PingDataSize]byte
 }
 
 // Each struct reports its own type. This is what makes them satisfy Frame.
+
+// Type returns TypeServerChallenge.
 func (ServerChallenge) Type() FrameType { return TypeServerChallenge }
-func (ClientAuth) Type() FrameType      { return TypeClientAuth }
-func (ServerAuthOK) Type() FrameType    { return TypeServerAuthOK }
-func (SendPacket) Type() FrameType      { return TypeSendPacket }
-func (RecvPacket) Type() FrameType      { return TypeRecvPacket }
-func (PeerGone) Type() FrameType        { return TypePeerGone }
-func (Ping) Type() FrameType            { return TypePing }
-func (Pong) Type() FrameType            { return TypePong }
+
+// Type returns TypeClientAuth.
+func (ClientAuth) Type() FrameType { return TypeClientAuth }
+
+// Type returns TypeServerAuthOK.
+func (ServerAuthOK) Type() FrameType { return TypeServerAuthOK }
+
+// Type returns TypeSendPacket.
+func (SendPacket) Type() FrameType { return TypeSendPacket }
+
+// Type returns TypeRecvPacket.
+func (RecvPacket) Type() FrameType { return TypeRecvPacket }
+
+// Type returns TypePeerGone.
+func (PeerGone) Type() FrameType { return TypePeerGone }
+
+// Type returns TypePing.
+func (Ping) Type() FrameType { return TypePing }
+
+// Type returns TypePong.
+func (Pong) Type() FrameType { return TypePong }
 
 // ---------------------------------------------------------------------------
 // Authentication helper
