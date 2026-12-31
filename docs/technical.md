@@ -36,8 +36,7 @@ given to `WithAuthorize`, with that key and the protocol without the `conn:` pre
 if it accepts does the connection go to `Accept` and start hole punching. Otherwise it is
 closed with code 4. This doesn't happen inside the handshake because TLS would call the
 function before checking the peer's signature, and the error would tell anyone which keys
-are allowed. The dialer doesn't wait for the decision, so its `Dial` usually succeeds
-before the connection fails.
+are allowed.
 
 The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 250 bytes. Normal
 connections put `conn:` before it and [sessions](./guides#use-sessions-for-many-streams)
@@ -140,7 +139,7 @@ an answer, packets go through the relay again.
 | Keepalive | every 15 seconds |
 | Considered lost after | 1 minute of silence |
 | Open streams | 100 for each side of a session |
-| Waiting for `Accept` | 64 connections for each listener, more are refused |
+| Waiting for `Accept` | 128 connections or 64 sessions for each listener, more are refused |
 | Waiting for `WithAuthorize` | 64 connections for each endpoint, more are refused |
 
 A connection that is refused for now, because of these limits or a listener that closed,
@@ -152,6 +151,40 @@ A `Conn` is a QUIC connection with two streams, both opened by the dialer. The f
 carries the data. On the second, each side reports how many bytes its program has read,
 as an 8-byte number, at most every 100 ms. The highest possible number means that it
 won't read any more.
+
+A dialer can write as soon as its side of the handshake ends, before the listener has
+decided anything. So a listener that may refuse connections **confirms** each one: it
+sends a first report, with the number 0, once it has decided and without waiting for
+`Accept`. `Dial` waits for that report, which takes one more round trip. The first answer
+to a request arrives after 3 round trips instead of 2.
+
+Closing with code 3 also confirms the connection. A listener that accepts and closes at
+once, without sending anything, only does that after deciding, and closing can discard the
+first report before the dialer reads it. `Dial` then works, and reading gives the end of the
+data.
+
+Listeners before v0.3.0 never send this first report, so `Dial` must know when to wait. A
+listener that confirms says so in the certificate that it accepts connections with, using
+an extension:
+
+| Field | Value |
+|---|---|
+| Identifier | `2.25.648036801` |
+| Critical | no, so that older versions ignore it |
+| Value | ASN.1 `NULL` |
+
+- It means "this listener confirms every connection", and nothing about why. Today only
+  listeners with `WithAuthorize` do it, but others could later.
+- The dialer reads it only after the handshake has proved who the listener is. Relays
+  can't see it, because TLS 1.3 encrypts certificates.
+- A listener that promises and never confirms only makes `Dial` wait until its time limit.
+- It is about normal connections. Sessions have no reports, and `DialSession` doesn't wait.
+
+The identifier is in `2.25`, where anyone can make a number without registering it. Those
+numbers should be 128-bit UUIDs, but Go refuses a certificate if a number in an identifier
+has more than 31 bits, and older versions of silk couldn't connect anymore. So the number
+is the first 32 bits, without the highest, of the SHA-256 of
+`silk: this listener confirms every connection`.
 
 `Close` ends the first stream and waits until the reported number matches what was
 written, or for 10 seconds without progress. Then it closes the QUIC connection, with

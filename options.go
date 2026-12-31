@@ -161,8 +161,10 @@ func WithKey(k key.Key) Option {
 // endpoint dials aren't checked. For a fixed list of peers, use [AllowKeys].
 //
 // The error is logged at debug level and never sent to the peer, which is only
-// told that it isn't authorized. The peer's Dial usually succeeds, because it
-// doesn't wait for this decision. Its connection then fails when used.
+// told that it isn't authorized. Its Dial waits for this decision, which takes
+// one more round trip, and fails with [ErrUnauthorized]. With DialSession, or
+// with silk before v0.3.0, dialing usually works and the connection then fails
+// when used.
 //
 // Calls can happen at the same time, and a single Dial can cause several. A slow
 // function only delays the connection it is deciding about. But up to 64 calls

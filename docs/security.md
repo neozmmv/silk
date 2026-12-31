@@ -12,7 +12,7 @@
 
 - **Who may connect.** By default, anyone who knows a listener's key can connect to it.
   Knowing a key is not a permission: [choose who may](./guides#accept-only-known-peers)
-  with `WithAuthorize`.
+  with `WithAuthorize`, in silk v0.3.0 or newer.
 - **Sharing keys.** silk can't tell whether a key belongs to the person you think.
   Exchange keys in a way you trust.
 - **Protecting the key file.** It isn't encrypted. There is no way to revoke a key:
@@ -70,6 +70,9 @@ If you need to be anonymous, silk is not the right tool.
 punching could tell it any IP address. The peer learns that it isn't authorized, but not
 why. It can also tell that the listener is online, and which protocol names it accepts,
 because a name that nobody listens for gives another error.
+
+Anyone who dials, allowed or not, can see that the listener confirms connections, which
+today means that it uses `WithAuthorize`. Relays can't see it.
 
 Someone who only copied a public key learns nothing about who is allowed. Without the
 secret key, the answer is the same for every key.

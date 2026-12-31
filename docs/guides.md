@@ -61,9 +61,15 @@ function:
 - It can run more than once for a single `Dial`, and at the same time, so it must be safe
   for that. If it is slow, only the connection it is deciding about waits. Up to 64 can
   run at once, and more connections are refused.
-- The error stays on your side. The other peer is only told that it isn't authorized. Its
-  `Dial` usually works, and the connection fails when used.
+- The error stays on your side. The other peer's `Dial` waits for the decision and only
+  gets `ErrUnauthorized`.
 - Refusing a peer later doesn't end the connections it already has.
+
+::: info Needs v0.3.0
+`WithAuthorize`, `AllowKeys` and `ErrUnauthorized` need silk v0.3.0 or newer. The dialer
+can use an older version and is refused all the same, but its `Dial` usually works, and
+the connection fails when used, with a generic error.
+:::
 
 After accepting, `conn.RemoteAddr()` is the other side's key, which can't be faked.
 
@@ -84,6 +90,10 @@ It takes the same [presets and options](./presets).
 `DialContext`:
 
 <<< ./snippets/snippets.go#timeout{go}
+
+After `Dial`, check for `ErrUnauthorized` before `net.ErrClosed`. If the other side ends
+the connection because this peer isn't allowed, the error matches both, and it could look
+like a normal end.
 
 `Close` can fail too. It waits until the other side has read everything, and returns an
 error if that doesn't happen. Check it when it matters that the data arrived.
@@ -107,6 +117,10 @@ This is the lower level that normal connections are made of, so you take care of
   it.
 - **Whoever reads last closes.** `Session.Close` doesn't wait, and data that wasn't read
   yet is lost. To say "no more data" on a stream, use `CloseWrite`.
+- **Writing isn't proof.** `DialSession` doesn't wait for the other side to authorize this
+  peer, and writing can work before the refusal arrives. If you only write, finish with
+  `CloseWrite` and read an answer before you close. After a refusal, streams and sessions
+  return `ErrUnauthorized`.
 
 [Share a port](#share-a-port) is a complete example.
 

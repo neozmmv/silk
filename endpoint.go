@@ -3,6 +3,8 @@ package silk
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -36,6 +38,20 @@ var (
 	// listening for the requested protocol, or when only one of the two uses
 	// sessions.
 	ErrProtocolRefused = errors.New("silk: peer does not accept this protocol")
+
+	// ErrUnauthorized is returned when the peer doesn't let this endpoint's key
+	// connect, see [WithAuthorize]. Trying again won't help until the peer
+	// changes that.
+	//
+	// Dial returns it if both peers use silk v0.3.0 or newer. DialSession
+	// usually works, because it doesn't wait for the peer's decision, and the
+	// methods of [Session] and [Stream] return it afterwards. Those of [Conn]
+	// do too, if the peer ends the connection for this reason.
+	//
+	// Except from Dial, the error also matches [net.ErrClosed], as any other
+	// about a connection that ended. So check for ErrUnauthorized first, or a
+	// refusal may look like a normal end.
+	ErrUnauthorized = errors.New("silk: peer does not allow this key to connect")
 
 	// ErrProtocolInUse is returned when an endpoint already has a listener
 	// for a protocol.
@@ -98,14 +114,16 @@ const (
 // Endpoint is a peer: one identity that can dial and accept connections.
 // Its methods are safe to call from several goroutines.
 type Endpoint struct {
-	key       key.Key
-	cert      tls.Certificate
-	lookups   []lookup.Lookup
-	fallback  []string // canonical URLs of relays to use if we listen
-	punching  bool     // look for direct paths for relayed connections
-	stun      []string
-	log       *slog.Logger
-	authorize func(peer key.PublicKey, protocol string) error // or nil
+	key        key.Key
+	cert       tls.Certificate // to dial
+	confirms   bool            // our listeners confirm every Conn
+	acceptCert tls.Certificate // to accept, says so if confirms is set
+	lookups    []lookup.Lookup
+	fallback   []string // canonical URLs of relays to use if we listen
+	punching   bool     // look for direct paths for relayed connections
+	stun       []string
+	log        *slog.Logger
+	authorize  func(peer key.PublicKey, protocol string) error // or nil
 
 	// authorizing has a value for each call to authorize that is running.
 	authorizing chan struct{}
@@ -186,6 +204,16 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 	var err error
 	if e.cert, err = newCertificate(e.key); err != nil {
 		return nil, err
+	}
+	// Confirming makes Dial take one more round trip, so only do it when a
+	// connection may be refused.
+	e.confirms = e.authorize != nil
+	e.acceptCert = e.cert
+	if e.confirms {
+		e.acceptCert, err = newCertificate(e.key, pkix.Extension{Id: confirmsOID, Value: asn1.NullBytes})
+		if err != nil {
+			return nil, err
+		}
 	}
 	home, err := parseRelays(cfg.relays)
 	if err != nil {
@@ -274,7 +302,15 @@ func (e *Endpoint) DialContext(ctx context.Context, peer, protocol string) (*Con
 	c, err := openConn(ctx, s)
 	if err != nil {
 		s.Close()
-		return nil, err
+		switch {
+		case errors.Is(err, ErrUnauthorized):
+			err = ErrUnauthorized // nothing was open yet, so not net.ErrClosed
+		case ctx.Err() != nil:
+			err = context.Cause(ctx)
+		case e.ctx.Err() != nil:
+			err = context.Cause(e.ctx)
+		}
+		return nil, fmt.Errorf("%w (dialing %v)", err, s.remote)
 	}
 	return c, nil
 }
@@ -285,6 +321,9 @@ func (e *Endpoint) DialContext(ctx context.Context, peer, protocol string) (*Con
 // It tries every way of reaching the peer that it knows or finds: directly on
 // the local network, through this endpoint's own relays, and through the ones
 // the peer is on. The first that works is used, preferring direct ones.
+//
+// It doesn't wait for the peer to authorize this endpoint. If the peer refuses,
+// using the session fails with [ErrUnauthorized].
 func (e *Endpoint) DialSession(ctx context.Context, peer, protocol string) (*Session, error) {
 	return e.dialSession(ctx, peer, protocol, "")
 }
@@ -439,6 +478,11 @@ func (e *Endpoint) dial(ctx context.Context, peer key.PublicKey, alpn string) (*
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if errors.Is(o.err, ErrUnauthorized) {
+				// The peer proved its key before saying this, so it is
+				// final, whichever way we reached it.
+				return nil, o.err
+			}
 			_, relayed := o.addr.(peerAddr)
 			if relayed && errors.Is(o.err, ErrProtocolRefused) {
 				// The peer itself refused, so nothing else would help. An
@@ -536,6 +580,9 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 		if terr, ok := errors.AsType[*quic.TransportError](err); ok && terr.ErrorCode == tlsNoProtocol {
 			return nil, ErrProtocolRefused
 		}
+		if isUnauthorized(err) {
+			return nil, ErrUnauthorized
+		}
 		return nil, err
 	}
 	context.AfterFunc(qc.Context(), release)
@@ -547,7 +594,9 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 	e.mu.Lock()
 	e.punch(qc)
 	e.mu.Unlock()
-	return e.newSession(qc, peer), nil
+	s := e.newSession(qc, peer)
+	s.confirms = confirmsConns(qc.ConnectionState().TLS)
+	return s, nil
 }
 
 func (e *Endpoint) newSession(qc *quic.Conn, remote key.PublicKey) *Session {
@@ -643,7 +692,7 @@ func (e *Endpoint) listenSession(protocol, prefix string) (*SessionListener, err
 			transports = append(transports, e.direct)
 		}
 		for _, t := range transports {
-			ql, err := t.Listen(serverTLS(e.cert, e.protocols), quicConfig)
+			ql, err := t.Listen(serverTLS(e.acceptCert, e.protocols), quicConfig)
 			if err != nil {
 				return nil, fmt.Errorf("silk: listen: %w", err)
 			}
@@ -753,6 +802,7 @@ func (e *Endpoint) enqueue(qc *quic.Conn, remote key.PublicKey, l *SessionListen
 	}
 	session := e.newSession(qc, remote)
 	session.protocol = strings.TrimPrefix(l.alpn, connPrefix)
+	session.confirms = e.confirms
 	select {
 	case l.backlog <- session:
 		e.punch(qc)

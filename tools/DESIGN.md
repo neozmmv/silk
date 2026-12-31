@@ -89,23 +89,21 @@ help and shell completion that look the same everywhere.
 
 ### Authorization (first)
 
-`WithAuthorize` and `AllowKeys` exist, and are described in their doc comments and in
-`docs/`. Still missing:
+`WithAuthorize`, `AllowKeys` and `ErrUnauthorized` exist, and are described in their doc
+comments and in `docs/`. Still missing:
 
 ```go
 // Ends every open session with a peer, for when access is revoked.
 endpoint.Disconnect(peer)
-
-var ErrUnauthorized error
 ```
 
 - The function runs after the handshake, in `Endpoint.deliver`, and before hole punching. It
   can't run in `VerifyConnection`, as first planned: TLS calls that before checking the
   peer's signature, so the error told anyone with a copied public key if it was allowed.
 - A call proves that the peer has the key.
-- The dialer doesn't wait for the decision, so its `Dial` usually succeeds and the
-  connection fails right after. The dialer must still get `ErrUnauthorized`, not a generic
-  error. Today it gets a QUIC application error with code 4.
+- `Dial` waits until the listener confirms the connection, one more round trip. Only
+  listeners with `WithAuthorize` confirm, and they say so in their certificate, so nothing
+  changes with others or with v0.2.x. `DialSession` doesn't wait.
 - When revoking, update the list first and disconnect second, so that the peer can't
   come back in between.
 - A refused peer can still find out which protocols are listened for, because the TLS
@@ -264,17 +262,22 @@ comments and its changes to `docs/`.
     slow function doesn't keep others from being accepted while there is room.
   - Every handshake refuses the zero public key, which anyone can sign for, and the
     reserved protocol that listeners offer internally.
-- [ ] **1.3 `ErrUnauthorized`.** The dialer can check for it with `errors.Is`, whether the
-  refusal arrives during `Dial` or on the first use of the connection. Test `Conn` and
-  `Session`.
-  - `Dial` usually succeeds for a refused peer. A program that only writes, and ignores the
-    error of `Close`, may believe that it sent the data. Solve this for `Conn`.
-  - Tell code 4, not authorized, from code 1, a temporary refusal that is worth trying
-    again.
-- [ ] **1.4 `Endpoint.Disconnect`.** Ends sessions in both directions. Also check
-  authorization again when a new connection is registered: it may have been approved just
-  before access was revoked. Test that race. Connections are already registered while the
-  function decides, so closing the registered ones also covers those.
+- [x] **1.3 `ErrUnauthorized`.** `Dial` returns it, and so do the methods of `Session`,
+  `Stream` and `Conn` once the peer has refused. It means code 4. Code 1, a temporary
+  refusal that is worth trying again, is still a generic error.
+  - Outside of `Dial` it also matches `net.ErrClosed`, so check for it first.
+  - A listener refuses new connections when 128 wait for `Accept`, instead of leaving `Dial`
+    waiting.
+  - The identifier in the certificate can't change after v0.3.0 is released.
+- [ ] **1.4 `Endpoint.Disconnect`.** Ends sessions in both directions, with code 4 so that
+  the other side gets `ErrUnauthorized`. Authorization doesn't need to be checked a second
+  time, because connections are registered before the function runs:
+  - One registered before `Disconnect` is closed by it, even if the function is still
+    deciding, and is then never delivered. One registered later is decided with the new list.
+  - This needs a function that reads the current list each time. `AllowKeys` doesn't: it
+    copies its keys.
+  - Connections are registered without the peer's key, which `Disconnect` needs. Test the
+    race between approving, revoking and starting hole punching.
 - [ ] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
 
 ### Phase 2: the daemon

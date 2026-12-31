@@ -25,6 +25,10 @@ import (
 // operating system would still deliver what was written. Here nobody would,
 // and QUIC also discards what the other side received but has not read yet. So
 // Close waits until the other side reports having read everything.
+//
+// If the listener may refuse connections, it also sends a report at once, before
+// the application calls Accept. Dial waits for it, or a program that only writes
+// could take a refused connection for a good one. See confirmsOID.
 
 const (
 	// finished is the report of a side that won't read any more.
@@ -38,6 +42,10 @@ const (
 
 	// setupTimeout is how long a new connection has to open its streams.
 	setupTimeout = 10 * time.Second
+
+	// maxPrepared is how many connections of a Listener can be opening their
+	// streams or waiting for Accept.
+	maxPrepared = 128
 )
 
 var errUnread = errors.New("silk: the other side stopped reading, some data was not delivered")
@@ -67,7 +75,9 @@ type Conn struct {
 
 var _ net.Conn = (*Conn)(nil)
 
-func newConn(s *Session, data, reports *Stream) *Conn {
+// newConn starts sending and receiving reports. With confirm, the first is sent
+// at once.
+func newConn(s *Session, data, reports *Stream, confirm bool) *Conn {
 	c := &Conn{
 		session:  s,
 		data:     data,
@@ -76,7 +86,7 @@ func newConn(s *Session, data, reports *Stream) *Conn {
 		progress: make(chan struct{}, 1),
 		closing:  make(chan struct{}),
 	}
-	go c.sendReports()
+	go c.sendReports(confirm)
 	go c.receiveReports()
 	return c
 }
@@ -96,7 +106,28 @@ func openConn(ctx context.Context, s *Session) (*Conn, error) {
 	if err := writeReport(reports, 0); err != nil {
 		return nil, err
 	}
-	return newConn(s, data, reports), nil
+	if s.confirms {
+		// A clean close confirms it too. The application only gets to close what
+		// it accepted, and closing discards a report that we haven't read yet.
+		// As without confirmation, Dial works and Read returns io.EOF.
+		if err := waitReport(ctx, reports); err != nil && !closedCleanly(err) {
+			return nil, err
+		}
+	}
+	return newConn(s, data, reports, false), nil
+}
+
+// waitReport waits for one report, until ctx ends.
+func waitReport(ctx context.Context, reports *Stream) error {
+	stop := context.AfterFunc(ctx, func() { reports.SetReadDeadline(time.Unix(1, 0)) })
+	var b [8]byte
+	_, err := io.ReadFull(reports, b[:])
+	if !stop() {
+		// The deadline would also end later reads, so it's too late even if
+		// the report arrived.
+		return context.Cause(ctx)
+	}
+	return err
 }
 
 // acceptConn makes a Conn from a session we accepted.
@@ -109,7 +140,7 @@ func acceptConn(ctx context.Context, s *Session) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newConn(s, data, reports), nil
+	return newConn(s, data, reports, s.confirms), nil
 }
 
 func writeReport(w io.Writer, n uint64) error {
@@ -117,7 +148,10 @@ func writeReport(w io.Writer, n uint64) error {
 	return err
 }
 
-func (c *Conn) sendReports() {
+func (c *Conn) sendReports(confirm bool) {
+	if confirm && writeReport(c.reports, 0) != nil {
+		return
+	}
 	for {
 		select {
 		case <-c.readMore:
@@ -247,6 +281,9 @@ func (c *Conn) close() error {
 	close(c.closing)
 
 	err := c.waitUntilRead()
+	if err == nil {
+		err = c.session.refusal()
+	}
 	code := codeDone
 	if err != nil {
 		code = codeOK
@@ -268,7 +305,7 @@ func (c *Conn) waitUntilRead() error {
 			return errUnread
 		case <-ctx.Done():
 			if err := context.Cause(ctx); !closedCleanly(err) {
-				return fmt.Errorf("silk: connection lost before everything was delivered: %w", err)
+				return fmt.Errorf("silk: connection lost before everything was delivered: %w", c.session.explain(err))
 			}
 			return nil
 		}
@@ -333,7 +370,7 @@ func newListener(sessions *SessionListener) *Listener {
 // run prepares connections in the background, so that a slow one doesn't
 // keep others from being accepted.
 func (l *Listener) run() {
-	slots := make(chan struct{}, acceptBacklog)
+	slots := make(chan struct{}, maxPrepared)
 	for {
 		s, err := l.sessions.Accept(context.Background())
 		if err != nil {
@@ -341,9 +378,10 @@ func (l *Listener) run() {
 		}
 		select {
 		case slots <- struct{}{}:
-		case <-l.sessions.done:
+		default:
+			// Without this, Dial would wait until the application calls Accept.
 			s.refuse()
-			return
+			continue
 		}
 		go func() {
 			defer func() { <-slots }()
