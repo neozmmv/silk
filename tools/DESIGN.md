@@ -275,7 +275,7 @@ comments and its changes to `docs/`.
     keys.
   - The other side gets `ErrUnauthorized` even if it is still allowed.
   - `silk.Listen` and `silk.Dial` don't give access to it. It needs `silk.Bind`.
-- [ ] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
+- [x] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
 
 ### Phase 2: the daemon
 
