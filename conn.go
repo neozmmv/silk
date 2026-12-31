@@ -291,8 +291,25 @@ func (c *Conn) setDeadline(set func(time.Time) error, t time.Time) error {
 	return set(t)
 }
 
-func (c *Conn) SetDeadline(t time.Time) error     { return c.setDeadline(c.data.SetDeadline, t) }
+// SetDeadline limits how long reading and writing may take, like
+// [Conn.SetReadDeadline] and [Conn.SetWriteDeadline] together.
+//
+// After Close, it returns an error that matches [net.ErrClosed].
+func (c *Conn) SetDeadline(t time.Time) error { return c.setDeadline(c.data.SetDeadline, t) }
+
+// SetReadDeadline sets when Read gives up, including one already waiting. The
+// error then matches [os.ErrDeadlineExceeded]. Reading works again after
+// setting a later time, and the zero time means no limit.
+//
+// After Close, it returns an error that matches [net.ErrClosed].
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.setDeadline(c.data.SetReadDeadline, t) }
+
+// SetWriteDeadline sets when Write gives up, including one already waiting. The
+// error then matches [os.ErrDeadlineExceeded], and part of the data may have
+// been sent. Writing works again after setting a later time, and the zero time
+// means no limit.
+//
+// After Close, it returns an error that matches [net.ErrClosed].
 func (c *Conn) SetWriteDeadline(t time.Time) error {
 	return c.setDeadline(c.data.SetWriteDeadline, t)
 }

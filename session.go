@@ -165,6 +165,17 @@ func (s *Stream) LocalAddr() net.Addr { return peerAddr{key: s.session.local} }
 // RemoteAddr returns the other peer's public key as an address.
 func (s *Stream) RemoteAddr() net.Addr { return peerAddr{key: s.session.remote} }
 
-func (s *Stream) SetDeadline(t time.Time) error      { return s.quic.SetDeadline(t) }
-func (s *Stream) SetReadDeadline(t time.Time) error  { return s.quic.SetReadDeadline(t) }
+// SetDeadline limits how long reading and writing may take, like
+// [Stream.SetReadDeadline] and [Stream.SetWriteDeadline] together.
+func (s *Stream) SetDeadline(t time.Time) error { return s.quic.SetDeadline(t) }
+
+// SetReadDeadline sets when Read gives up, including one already waiting. The
+// error then matches [os.ErrDeadlineExceeded]. Reading works again after
+// setting a later time, and the zero time means no limit.
+func (s *Stream) SetReadDeadline(t time.Time) error { return s.quic.SetReadDeadline(t) }
+
+// SetWriteDeadline sets when Write gives up, including one already waiting. The
+// error then matches [os.ErrDeadlineExceeded], and part of the data may have
+// been sent. Writing works again after setting a later time, and the zero time
+// means no limit.
 func (s *Stream) SetWriteDeadline(t time.Time) error { return s.quic.SetWriteDeadline(t) }

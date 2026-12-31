@@ -33,7 +33,9 @@ type Client struct {
 // Message is something the relay delivered.
 type Message struct {
 	// Peer is who sent Payload or, if Gone is set, who can't be reached.
-	Peer    key.PublicKey
+	Peer key.PublicKey
+
+	// Payload is the data that Peer sent. It is nil if Gone is set.
 	Payload []byte
 
 	// Gone means a packet sent to Peer was not delivered, because Peer is

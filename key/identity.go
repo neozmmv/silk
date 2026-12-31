@@ -1,3 +1,9 @@
+// Package key has the identities of peers: Ed25519 key pairs, and how they are
+// saved to files.
+//
+// Others need a peer's public key to connect to it. It isn't secret, but whoever
+// knows it can try to connect. Whoever has the secret key can impersonate the
+// peer.
 package key
 
 import (
@@ -9,8 +15,16 @@ import (
 
 var encoder = base32.StdEncoding.WithPadding(base32.NoPadding)
 
+// PublicKey identifies a peer. It can be compared with == and used as a map key. Its text form is made by [PublicKey.String] and read by
+// [ParsePublicKey].
 type PublicKey [ed25519.PublicKeySize]byte
 
+// Key is the identity of a peer: a secret key, from which the public one is
+// derived. Whoever has it can impersonate the peer, so keep it out of logs,
+// errors and command lines.
+//
+// The zero value is not a valid key. Get one from [Generate], [Load],
+// [LoadOrGenerate] or [ParsePEM].
 type Key struct {
 	secret ed25519.PrivateKey
 }
@@ -57,6 +71,8 @@ func (p PublicKey) Encoded() string {
 	return encoded
 }
 
+// String returns the key as text, the same as [PublicKey.Encoded]: 52 lowercase
+// letters and digits, which [ParsePublicKey] reads back.
 func (p PublicKey) String() string {
 	return p.Encoded()
 }

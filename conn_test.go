@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -232,6 +233,84 @@ func TestCloseInterruptsReadAndWrite(t *testing.T) {
 		}
 	}
 	b.Close()
+}
+
+// What the comments of the deadline methods promise, beyond what
+// TestConnConformance checks.
+func TestDeadlines(t *testing.T) {
+	r := startRelay(t)
+	conn, connPeer := connPair(t, r)
+	outer, outerPeer := connPair(t, r)
+	for _, test := range []struct {
+		name    string
+		c, peer net.Conn
+	}{
+		{"Conn", conn, connPeer},
+		{"Stream", outer.data, outerPeer.data},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			c, buf := test.c, make([]byte, 2)
+			expired := func(what string, err error) {
+				t.Helper()
+				if !errors.Is(err, os.ErrDeadlineExceeded) {
+					t.Fatalf("%s: got %v, want os.ErrDeadlineExceeded", what, err)
+				}
+			}
+
+			// A Read that is already waiting is interrupted.
+			waiting := make(chan error, 1)
+			go func() {
+				_, err := c.Read(buf)
+				waiting <- err
+			}()
+			time.Sleep(100 * time.Millisecond)
+			c.SetReadDeadline(time.Now())
+			select {
+			case err := <-waiting:
+				expired("waiting Read", err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("Read is still blocked")
+			}
+
+			// Without the limit it works again.
+			c.SetReadDeadline(time.Time{})
+			if _, err := test.peer.Write([]byte("hi")); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "hi" {
+				t.Fatalf("got %q, %v", buf, err)
+			}
+
+			// SetDeadline covers both. Nobody reads, so only a part is sent.
+			c.SetDeadline(time.Now().Add(300 * time.Millisecond))
+			data := make([]byte, 50<<20) // more than fits on the way
+			n, err := c.Write(data)
+			expired("Write", err)
+			if n == 0 || n == len(data) {
+				t.Errorf("Write sent %d of %d bytes, want a part", n, len(data))
+			}
+			_, err = c.Read(buf)
+			expired("Read", err)
+
+			// Writing works again too, once the other side reads.
+			c.SetDeadline(time.Time{})
+			go io.Copy(io.Discard, test.peer)
+			if _, err := c.Write([]byte("more")); err != nil {
+				t.Errorf("Write without a limit: %v", err)
+			}
+		})
+	}
+
+	conn.Close()
+	for name, set := range map[string]func(time.Time) error{
+		"SetDeadline":      conn.SetDeadline,
+		"SetReadDeadline":  conn.SetReadDeadline,
+		"SetWriteDeadline": conn.SetWriteDeadline,
+	} {
+		if err := set(time.Now()); !errors.Is(err, net.ErrClosed) {
+			t.Errorf("%s after Close: got %v, want net.ErrClosed", name, err)
+		}
+	}
 }
 
 func TestHTTPOverSilk(t *testing.T) {

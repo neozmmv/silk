@@ -60,5 +60,7 @@ type Lookup interface {
 // connect to each other directly.
 type Local interface {
 	Lookup
+
+	// Local does nothing. Having it is what marks a lookup as local.
 	Local()
 }
