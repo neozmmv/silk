@@ -193,13 +193,15 @@ ssh -p 2222 you@127.0.0.1
 ```
 
 A browser or SSH client may open many connections, so this uses a
-[session](#use-sessions-for-many-streams). The sharing side checks who is calling, then
-connects each stream to the port:
+[session](#use-sessions-for-many-streams). The sharing side only
+[accepts the keys it was given](#accept-only-known-peers), and connects each stream to the
+port. Others are refused before hole punching could tell them its IP address:
 
 <<< ../examples/forward/main.go#share{go}
 
 The other side accepts normal TCP connections and gives each its own stream. It
-keeps one session for all of them:
+keeps one session for all of them. If its key isn't allowed, it finds out when the first
+connection uses the session, and prints the key to add:
 
 <<< ../examples/forward/main.go#connect{go}
 
@@ -210,14 +212,19 @@ keeps one session for all of them:
 silk connects pairs of peers. A group where everyone is connected to everyone
 needs three decisions, which are up to your program:
 
-- **Who belongs to it.** Here, each peer has a list of the members' keys.
+- **Who belongs to it.** Here, each peer has a list of the members' keys, and refuses
+  everyone else.
 - **Who dials.** If both sides did, there would be two connections. Here, the peer
   with the smaller key dials.
-- **What to do when a connection is lost.** Here, the one that dialed tries again.
+- **What to do when a connection is lost.** Here, the one that dialed tries again. It waits
+  longer if it was refused, since someone has to change the other list first.
 
 <<< ../examples/mesh/main.go#run{go}
 
 <<< ../examples/mesh/main.go#mesh{go}
+
+Everyone must list everyone else. If a peer isn't listed by another, only the one that
+dials, with the smaller key, sees an error. The one with the larger key just waits.
 
 Messages aren't passed on by other members, so two that can't reach each other
 don't hear each other. Connecting everyone to everyone suits small groups, since

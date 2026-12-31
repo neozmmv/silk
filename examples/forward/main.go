@@ -42,14 +42,21 @@ func main() {
 	case len(args) == 1 && args[0] == "id":
 		fmt.Println(k.Public())
 	case len(args) >= 3 && args[0] == "share":
+		var allowed []key.PublicKey
+		if allowed, err = parseKeys(args[2:]); err != nil {
+			break
+		}
 		// Stopping with Ctrl+C closes the endpoint, which tells the others.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		if err = share(ctx, k, *relay, args[1], args[2:]); ctx.Err() != nil {
+		if err = share(ctx, k, *relay, args[1], allowed); ctx.Err() != nil {
 			err = nil
 		}
 	case len(args) == 3 && args[0] == "connect":
-		err = connect(k, args[1], args[2])
+		var peer []key.PublicKey
+		if peer, err = parseKeys(args[1:2]); err == nil {
+			err = connect(k, peer[0], args[2])
+		}
 	default:
 		err = errors.New("usage: forward id | share <address> <key>... | connect <key> <address>")
 	}
@@ -58,18 +65,27 @@ func main() {
 	}
 }
 
-// #region share
-func share(ctx context.Context, k key.Key, relay, target string, keys []string) error {
-	allowed := make(map[key.PublicKey]bool)
-	for _, s := range keys {
+// parseKeys reads the keys given in the command line.
+func parseKeys(args []string) ([]key.PublicKey, error) {
+	var keys []key.PublicKey
+	for _, s := range args {
 		pk, err := key.ParsePublicKey(s)
 		if err != nil {
-			return fmt.Errorf("%q: %w", s, err)
+			return nil, fmt.Errorf("invalid key %q: %w", s, err)
 		}
-		allowed[pk] = true
+		keys = append(keys, pk)
 	}
+	return keys, nil
+}
 
-	opts := []silk.Option{silk.Default(), silk.WithKey(k)}
+// #region share
+func share(ctx context.Context, k key.Key, relay, target string, allowed []key.PublicKey) error {
+	opts := []silk.Option{
+		silk.Default(),
+		silk.WithKey(k),
+		// Without this, anyone who knows our key could connect.
+		silk.WithAuthorize(silk.AllowKeys(allowed...)),
+	}
 	if relay != "" {
 		opts = append(opts, silk.WithRelay(relay))
 	}
@@ -88,12 +104,6 @@ func share(ctx context.Context, k key.Key, relay, target string, keys []string) 
 		session, err := ln.Accept(ctx)
 		if err != nil {
 			return err
-		}
-		// Anyone who knows our key can connect, so check who it is.
-		if !allowed[session.RemoteKey()] {
-			log.Println("refused", session.RemoteKey())
-			session.Close()
-			continue
 		}
 		go serve(session, target)
 	}
@@ -124,7 +134,7 @@ func serve(session *silk.Session, target string) {
 // #endregion share
 
 // #region connect
-func connect(k key.Key, peer, address string) error {
+func connect(k key.Key, peer key.PublicKey, address string) error {
 	ep, err := silk.Bind(context.Background(), silk.Default(), silk.WithKey(k))
 	if err != nil {
 		return err
@@ -145,16 +155,19 @@ func connect(k key.Key, peer, address string) error {
 		go func() {
 			defer tcp.Close()
 			stream, err := d.openStream()
-			if err != nil {
+			if err == nil {
+				// The other side only sees a stream once something is written,
+				// but with some protocols the server is the one to speak first.
+				stream.Write([]byte{0}) // if it fails, so does pipe
+				err = pipe(stream, tcp.(*net.TCPConn))
+			}
+			// DialSession doesn't wait to be authorized, so a refusal usually
+			// comes from pipe.
+			if errors.Is(err, silk.ErrUnauthorized) {
+				log.Printf("%v doesn't allow this computer. Add its key there:\n%v", peer, k.Public())
+			} else if stream == nil {
 				log.Println(err)
-				return
 			}
-			// The other side only sees a stream once something is written,
-			// but with some protocols the server is the one to speak first.
-			if _, err := stream.Write([]byte{0}); err != nil {
-				return
-			}
-			pipe(stream, tcp.(*net.TCPConn))
 		}()
 	}
 }
@@ -163,7 +176,7 @@ func connect(k key.Key, peer, address string) error {
 // looked for once. It dials again if the session was lost.
 type dialer struct {
 	endpoint *silk.Endpoint
-	peer     string
+	peer     key.PublicKey
 
 	mu      sync.Mutex
 	session *silk.Session
@@ -175,7 +188,7 @@ func (d *dialer) openStream() (*silk.Stream, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.session == nil || d.session.Context().Err() != nil {
-		session, err := d.endpoint.DialSession(ctx, d.peer, protocol)
+		session, err := d.endpoint.DialSession(ctx, d.peer.String(), protocol)
 		if err != nil {
 			return nil, err
 		}
@@ -187,19 +200,24 @@ func (d *dialer) openStream() (*silk.Stream, error) {
 // #endregion connect
 
 // #region pipe
-// pipe copies in both directions until both are finished.
-func pipe(stream *silk.Stream, tcp *net.TCPConn) {
+// pipe copies in both directions until both are finished. It returns the error
+// that ended the copy from stream, if any.
+func pipe(stream *silk.Stream, tcp *net.TCPConn) error {
 	defer stream.Close()
 	defer tcp.Close()
-	done := make(chan struct{})
+	done := make(chan error, 1)
 	go func() {
-		defer close(done)
-		io.Copy(tcp, stream)
-		tcp.CloseWrite()
+		_, err := io.Copy(tcp, stream)
+		if err != nil {
+			tcp.Close() // also ends the other copy
+		} else {
+			tcp.CloseWrite()
+		}
+		done <- err
 	}()
 	io.Copy(stream, tcp)
 	stream.CloseWrite()
-	<-done
+	return <-done
 }
 
 // #endregion pipe
