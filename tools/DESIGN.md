@@ -1,7 +1,8 @@
 # silk tools: design and roadmap
 
-**Status: planned.** Nothing here is implemented yet, and names may change. When a
-part is done, document it in `docs/` and remove it from this file.
+**Status: planned.** Only the steps ticked in [Implementation steps](#implementation-steps)
+exist. Names may change. When a step is done, tick it, document it in `docs/`, and correct
+whatever turned out different here.
 
 ## Goal
 
@@ -134,6 +135,8 @@ var ErrUnauthorized error
   because relays can read it.
 - **Same answer.** A service that doesn't exist and one that isn't allowed get the
   same error, so that peers can't find out what is there.
+- **Ping.** `silkd` answers only peers with at least one permission, because answering can
+  reveal the IP address. `silk allow <peer> ping` grants nothing else.
 - **Files.** `silkd` never opens a path received from a peer or from the socket. The
   command line reads and writes files, with the user's own permissions.
 - **Relays.** The default ones are only for development. Setting your own must be easy.
@@ -155,7 +158,7 @@ var ErrUnauthorized error
 |---|---|
 | `silk peer add <name> <key>` | Names a key. Grants nothing |
 | `silk peer list`, `silk peer remove <name>` | Removing also drops its permissions |
-| `silk allow <peer> <service>` | Grants one service, such as `file` or `forward:ssh` |
+| `silk allow <peer> <service>` | Grants one service, such as `ping`, `file` or `forward:ssh` |
 | `silk deny <peer> [service]` | Revokes one or all, and closes what is open |
 | `silk whois <key>` | Shows the local name and permissions of a key |
 
@@ -230,11 +233,69 @@ It needs datagrams, and a way to carry packets larger than one datagram.
 | Phase | What | Done when |
 |---|---|---|
 | 1 | Library: authorization | A refused key never gets the listener's addresses through hole punching, and revoking ends open sessions |
-| 2 | `silkd`, `service`, `id`, `status`, `relay`, `peer`, `allow`, `deny`, `ping`, `nslookup` | Two machines add and ping each other, also after a restart |
+| 2 | `silkd`, `service`, `id`, `status`, `relay`, `peer`, `allow`, `deny`, `ping`, `nslookup` | Two machines add, allow and ping each other, also after a restart |
 | 3 | `share`, `services`, `forward`, `nc`, `ssh` | SSH works between two different networks. First release, `tools/v0.1.0` |
 | 4 | `send`, `inbox`, `get`, `whois`, `netstat` | Files arrive complete, with and without a ticket |
 | 5 | Library: datagrams, statistics, encrypted keys, port mapping | Each is tested both directly and through a relay |
 | 6 | Optional: shell, VPN, key rotation | To be decided |
+
+## Implementation steps
+
+In this order, with one pull request for each step. A step includes its tests, its doc
+comments and its changes to `docs/`.
+
+### Phase 1: authorization in the library
+
+- [ ] **1.1 Document every exported name.** `key.Key`, `key.PublicKey`,
+  `PublicKey.String`, and the `Set*Deadline` methods of `Conn` and `Stream` have no comment.
+- [ ] **1.2 `WithAuthorize` and `AllowKeys`.** Without them, everything works as before.
+  Test that a refused key never reaches `Accept` and never gets the listener's addresses,
+  through a relay and directly, and that the hook gets the protocol without `conn:`.
+- [ ] **1.3 `ErrUnauthorized`.** The dialer can check for it with `errors.Is`, whether the
+  refusal arrives during `Dial` or on the first use of the connection. Test `Conn` and
+  `Session`.
+- [ ] **1.4 `Endpoint.Disconnect`.** Ends sessions in both directions. Also check
+  authorization again when a new connection is registered: it may have been approved just
+  before access was revoked. Test that race.
+- [ ] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
+
+### Phase 2: the daemon
+
+- [ ] **2.1 The `tools/` module.** `go.mod`, `go.work`, empty root commands for `silk` and
+  `silkd`, CI for both modules, and `GOWORK=off` in the relay's Dockerfile.
+- [ ] **2.2 `silkd` and the local socket.** Loads or creates the key and opens the endpoint.
+  Adds `silk id` and `silk status`. Test that other users can't open the socket, and that a
+  second `silkd` fails with a clear message.
+- [ ] **2.3 `silk relay`.** Set, list and test relays.
+- [ ] **2.4 `silk peer`, `allow` and `deny`.** Saved in a file only the user can read, and
+  replaced in one step so that a crash can't damage it. If it can't be read, refuse everyone.
+- [ ] **2.5 `silk ping`.**
+- [ ] **2.6 `silk nslookup`.**
+- [ ] **2.7 `silk service`.** First settle the open question about starting `silkd`.
+
+### Phase 3: services
+
+- [ ] **3.1 `silk share` and `silk forward`.** Includes both permission checks and the
+  warning about `127.0.0.1`.
+- [ ] **3.2 `silk services`.**
+- [ ] **3.3 `silk nc`.** Test it as a `ProxyCommand` of OpenSSH.
+- [ ] **3.4 `silk ssh`.**
+- [ ] **3.5 Release workflow for `tools/v*`.** The maintainer makes the release.
+
+### Phase 4: files
+
+- [ ] **4.1 `silk send` and `silk inbox`.**
+- [ ] **4.2 Tickets and `silk get`.**
+- [ ] **4.3 `silk whois` and `silk netstat`.**
+
+### Phase 5: more in the library
+
+- [ ] **5.1 Datagrams.**
+- [ ] **5.2 Statistics.**
+- [ ] **5.3 Encrypted key files.**
+- [ ] **5.4 Port mapping.**
+
+Phase 6 has no steps until it is decided.
 
 ## Out of scope for now
 
@@ -245,8 +306,6 @@ It needs datagrams, and a way to carry packets larger than one datagram.
 
 ## Open questions
 
-- Who may ping? An answer requires a connection, which can reveal the IP address. Any
-  added peer, or only those with a permission?
 - How should `silkd` start on Windows, where services don't normally run as the user?
   On Linux, how should it keep running after logout?
 - Key rotation: the key is the address, so a new key is a new peer. The old key could
