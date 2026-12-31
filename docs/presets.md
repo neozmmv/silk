@@ -79,6 +79,7 @@ Options go after the preset, or alone to change the default.
 | `WithLookup(lookups...)` | Adds ways of finding peers: `silk.MDNS()`, `silk.DHT()`, `silk.Pkarr(servers...)` or your own. |
 | `WithHolePunching(on)` | Turns the search for direct paths on or off. Both peers need it on. |
 | `WithSTUN(servers...)` | Replaces the servers that tell a peer its public address. |
+| `WithAuthorize(f)` | Decides who may connect. Use `silk.AllowKeys(keys...)` for a list of peers. By default, anyone who knows the key. |
 | `WithRootCAs(pool)` | Trusts a private certificate authority for relays. |
 | `WithLogger(l)` | Sets where background problems are logged. The default is `slog.Default()`. |
 

@@ -79,7 +79,8 @@ know before using silk:
 - **The default relays are for testing and development only.** For real use,
   [host your own](https://neozmmv.github.io/silk/relay). It takes one container and your existing reverse
   proxy.
-- **Anyone who knows a listener's key can dial it, and can learn its IP address.**
+- **By default, anyone who knows a listener's key can connect to it and learn its IP
+  address.** Use `WithAuthorize` to choose who may.
   See [Security and privacy](https://neozmmv.github.io/silk/security).
 
 The [examples](examples) are complete programs: sending a file, a chat, a port

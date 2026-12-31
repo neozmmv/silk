@@ -19,9 +19,9 @@ type SessionListener struct {
 	done     chan struct{}
 }
 
-// Accept waits for the next session. Anyone who knows this peer's key can
-// connect: use Session.RemoteKey to decide who to talk to. After the listener
-// is closed, the error matches net.ErrClosed.
+// Accept waits for the next session. Without [WithAuthorize], anyone who knows
+// this peer's key can connect. Use [Session.RemoteKey] to see who it is. After
+// the listener is closed, the error matches net.ErrClosed.
 func (l *SessionListener) Accept(ctx context.Context) (*Session, error) {
 	select {
 	case <-l.done: // checked first: select picks randomly when both are ready

@@ -46,10 +46,26 @@ like a password: **whoever has the file can pretend to be this peer**. Add it to
 
 ## Accept only known peers
 
-Anyone who knows a listener's key can connect to it. The remote address of a connection
-is the other side's key, which can't be faked:
+Anyone who knows a listener's key can connect to it, unless you say who may:
 
 <<< ./snippets/snippets.go#allow{go}
+
+Others are refused before `Accept` returns them, and before hole punching could tell
+them your IP address. To decide in another way, such as by protocol, use your own
+function:
+
+<<< ./snippets/snippets.go#authorize{go}
+
+- It runs for every incoming connection, after the other side has proved that the key is
+  its own.
+- It can run more than once for a single `Dial`, and at the same time, so it must be safe
+  for that. If it is slow, only the connection it is deciding about waits. Up to 64 can
+  run at once, and more connections are refused.
+- The error stays on your side. The other peer is only told that it isn't authorized. Its
+  `Dial` usually works, and the connection fails when used.
+- Refusing a peer later doesn't end the connections it already has.
+
+After accepting, `conn.RemoteAddr()` is the other side's key, which can't be faked.
 
 ## Use one endpoint
 

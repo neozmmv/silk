@@ -379,8 +379,8 @@ func (l *Listener) Accept() (net.Conn, error) {
 }
 
 // AcceptConn is like Accept, for programs that need what only a Conn has.
-// Anyone who knows this peer's key can connect: use Conn.RemoteKey to decide
-// who to talk to.
+// Without [WithAuthorize], anyone who knows this peer's key can connect. Use
+// [Conn.RemoteKey] to see who it is.
 func (l *Listener) AcceptConn() (*Conn, error) {
 	select {
 	case <-l.sessions.done:

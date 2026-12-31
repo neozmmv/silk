@@ -29,7 +29,15 @@ their owner can read.
 Each endpoint makes a self-signed certificate that only serves to carry its key.
 There are no certificate authorities. During the TLS handshake each side proves that
 it has the secret key, and the dialer stops unless the other key is exactly the one
-it dialed.
+it dialed. A key of all zeros is never accepted, because anyone can sign for it.
+
+Once the handshake is over and the peer has proved its key, the listener calls the function
+given to `WithAuthorize`, with that key and the protocol without the `conn:` prefix. Only
+if it accepts does the connection go to `Accept` and start hole punching. Otherwise it is
+closed with code 4. This doesn't happen inside the handshake because TLS would call the
+function before checking the peer's signature, and the error would tell anyone which keys
+are allowed. The dialer doesn't wait for the decision, so its `Dial` usually succeeds
+before the connection fails.
 
 The protocol name, such as `myapp/1`, is the TLS ALPN value. It has 1 to 250 bytes. Normal
 connections put `conn:` before it and [sessions](./guides#use-sessions-for-many-streams)
@@ -133,6 +141,10 @@ an answer, packets go through the relay again.
 | Considered lost after | 1 minute of silence |
 | Open streams | 100 for each side of a session |
 | Waiting for `Accept` | 64 connections for each listener, more are refused |
+| Waiting for `WithAuthorize` | 64 connections for each endpoint, more are refused |
+
+A connection that is refused for now, because of these limits or a listener that closed,
+ends with code 1. Code 4 means that the peer isn't authorized.
 
 ### Normal connections
 

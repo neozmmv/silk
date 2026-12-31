@@ -153,24 +153,31 @@ func minimalPreset(peerKey string) {
 	_, _, _ = ln, conn, err
 }
 
-func allow(friendKey string, handle func(net.Conn)) error {
+func allow(friendKey string) (*silk.Listener, error) {
 	// #region allow
-	ln, err := silk.Listen("myapp/1")
+	friend, err := key.ParsePublicKey(friendKey)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for {
-		conn, err := ln.Accept()
-		if err != nil {
-			return err
-		}
-		if conn.RemoteAddr().String() != friendKey {
-			conn.Close()
-			continue
-		}
-		go handle(conn) // your own function
-	}
+	ln, err := silk.Listen("myapp/1", silk.WithAuthorize(silk.AllowKeys(friend)))
 	// #endregion allow
+	return ln, err
+}
+
+func authorize(isFriend, isAdmin func(key.PublicKey) bool) (*silk.Endpoint, error) {
+	// #region authorize
+	ep, err := silk.Bind(context.Background(),
+		silk.WithAuthorize(func(peer key.PublicKey, protocol string) error {
+			if protocol == "admin/1" && !isAdmin(peer) {
+				return errors.New("not an admin")
+			}
+			if !isFriend(peer) {
+				return errors.New("not a friend")
+			}
+			return nil
+		}))
+	// #endregion authorize
+	return ep, err
 }
 
 func dialErrors(peerKey string) error {

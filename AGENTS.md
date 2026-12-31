@@ -40,6 +40,7 @@ go test -race ./...
   relays and lookup records are hints, and may be wrong or malicious.
 - `InsecureSkipVerify` in `clientTLS` is only safe because `VerifyConnection` compares
   the peer's key. Never remove or weaken that check.
+- The zero public key is never an identity: anyone can sign for it. `remoteKey` refuses it.
 - Never authenticate with the endpoint's real key on a relay it didn't choose. Such a
   relay could pass the login on and take its place on its home relay.
 - Two running endpoints must not share a key. The relay keeps the newest, and the
@@ -54,8 +55,10 @@ go test -race ./...
 - Relays can read the protocol name (TLS ALPN), who talks to whom, when and how much.
   Don't put anything private in a protocol name.
 - With `RelayOnly`, peers must never learn each other's IP address.
-- Hole punching reveals IP addresses to the other peer. Today it starts before the
-  application can refuse a connection, so closing it afterwards is too late.
+- Hole punching reveals IP addresses to the other peer. It must never start for a peer
+  that `WithAuthorize` refuses. Closing a connection after `Accept` is too late.
+- Decide who may connect only after the TLS handshake. `VerifyConnection` runs before the
+  peer's signature is checked, so refusing there tells anyone which keys are allowed.
 
 **Network input**
 

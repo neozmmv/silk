@@ -3,6 +3,7 @@ package silk
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -38,6 +39,11 @@ type config struct {
 
 	punch bool
 	stun  []string
+
+	// authorize is nil without WithAuthorize, and also if it was given nil,
+	// which newEndpoint refuses.
+	authorize    func(peer key.PublicKey, protocol string) error
+	hasAuthorize bool
 
 	logger *slog.Logger
 }
@@ -120,8 +126,8 @@ func WithRelay(urls ...string) Option {
 // direct path. The Default and DHTOnly presets turn it on.
 //
 // Both peers must have it on. They then learn each other's IP addresses, and
-// a listener's can be learned by anyone who dials it. Turn it off to hide
-// them behind the relay.
+// a listener's can be learned by anyone who dials it, except those refused by
+// [WithAuthorize]. Turn it off to hide them behind the relay.
 func WithHolePunching(on bool) Option {
 	return func(c *config) { c.punch = on }
 }
@@ -145,6 +151,61 @@ func WithKey(k key.Key) Option {
 	return func(c *config) { c.key = &k }
 }
 
+// WithAuthorize sets a function that decides who may connect. It is called for
+// every incoming connection, after the peer has proved that it owns its key. If
+// it returns an error, the connection never reaches Accept, and hole punching
+// doesn't tell the peer any IP address. Without this option, anyone who knows
+// the endpoint's key can connect.
+//
+// protocol is the name given to Listen or ListenSession. Connections that this
+// endpoint dials aren't checked. For a fixed list of peers, use [AllowKeys].
+//
+// The error is logged at debug level and never sent to the peer, which is only
+// told that it isn't authorized. The peer's Dial usually succeeds, because it
+// doesn't wait for this decision. Its connection then fails when used.
+//
+// Calls can happen at the same time, and a single Dial can cause several. A slow
+// function only delays the connection it is deciding about. But up to 64 calls
+// can run at once in an endpoint, and more connections are refused until one
+// ends. There is no time limit, so a function that never returns takes one of
+// those places forever.
+//
+// Closing the endpoint or the listener doesn't wait for the function, and what
+// it decides afterwards has no effect. It isn't called again for connections
+// already open, so refusing a peer later doesn't end them.
+//
+// A refused peer can still find out that the endpoint is online and which
+// protocols it listens for. On the local network, mDNS also gives the
+// endpoint's IP address to whoever asks for its exact key.
+//
+// If it is used more than once, the last one counts, as with other options.
+// With a nil function, Bind returns an error instead of accepting everyone.
+func WithAuthorize(authorize func(peer key.PublicKey, protocol string) error) Option {
+	return func(c *config) { c.authorize, c.hasAuthorize = authorize, true }
+}
+
+var errNotAllowed = errors.New("silk: peer is not in the list of allowed keys")
+
+// AllowKeys returns a function for [WithAuthorize] that accepts only the given
+// peers, for any protocol. With no keys, it refuses everyone. Changing the slice
+// afterwards has no effect.
+//
+// The zero PublicKey is ignored, because anyone could pretend to own it.
+func AllowKeys(keys ...key.PublicKey) func(peer key.PublicKey, protocol string) error {
+	allowed := make(map[key.PublicKey]bool, len(keys))
+	for _, k := range keys {
+		if k != (key.PublicKey{}) {
+			allowed[k] = true
+		}
+	}
+	return func(peer key.PublicKey, _ string) error {
+		if !allowed[peer] {
+			return errNotAllowed
+		}
+		return nil
+	}
+}
+
 // WithRootCAs sets which certificate authorities are trusted when connecting
 // to relays, for relays that use a private one. The default is the system's.
 func WithRootCAs(pool *x509.CertPool) Option {
@@ -152,7 +213,8 @@ func WithRootCAs(pool *x509.CertPool) Option {
 }
 
 // WithLogger sets where problems in the background are logged, such as
-// failing to publish. The default is slog.Default().
+// failing to publish. Peers refused by [WithAuthorize] are logged at debug
+// level. The default is slog.Default().
 func WithLogger(l *slog.Logger) Option {
 	return func(c *config) { c.logger = l }
 }

@@ -89,30 +89,29 @@ help and shell completion that look the same everywhere.
 
 ### Authorization (first)
 
+`WithAuthorize` and `AllowKeys` exist, and are described in their doc comments and in
+`docs/`. Still missing:
+
 ```go
-// Runs during the TLS handshake, for every incoming connection.
-silk.WithAuthorize(func(peer key.PublicKey, protocol string) error)
-
-// The simple case: a fixed list of keys.
-silk.AllowKeys(keys...)
-
 // Ends every open session with a peer, for when access is revoked.
 endpoint.Disconnect(peer)
 
 var ErrUnauthorized error
 ```
 
-- It must decide before hole punching starts. Otherwise a refused peer still learns
-  the listener's IP address.
-- `serverTLS` can call it from `VerifyConnection`, which knows the key and the
-  negotiated protocol. Remove the `conn:` prefix before calling it.
-- In TLS 1.3 the client can finish its handshake before the server has checked it. So
-  `Dial` may succeed and the connection fail right after. The dialer must still get
-  `ErrUnauthorized`, not a generic error.
+- The function runs after the handshake, in `Endpoint.deliver`, and before hole punching. It
+  can't run in `VerifyConnection`, as first planned: TLS calls that before checking the
+  peer's signature, so the error told anyone with a copied public key if it was allowed.
+- A call proves that the peer has the key.
+- The dialer doesn't wait for the decision, so its `Dial` usually succeeds and the
+  connection fails right after. The dialer must still get `ErrUnauthorized`, not a generic
+  error. Today it gets a QUIC application error with code 4.
 - When revoking, update the list first and disconnect second, so that the peer can't
   come back in between.
-- It doesn't hide a listener from the local network: mDNS still answers whoever asks
-  for its exact key.
+- A refused peer can still find out which protocols are listened for, because the TLS
+  library refuses unknown ones before knowing who asks, with another error.
+- Authorization doesn't hide a listener from the local network: mDNS still answers
+  whoever asks for its exact key.
 
 ### Later
 
@@ -258,15 +257,24 @@ comments and its changes to `docs/`.
   - `reflect.DeepEqual` is false for equal keys. Compare their public keys.
   - New types that keep a `Key` go in the test of `redact_test.go`, which uses
     `internal/leaktest` to look for the secret in each format.
-- [ ] **1.2 `WithAuthorize` and `AllowKeys`.** Without them, everything works as before.
-  Test that a refused key never reaches `Accept` and never gets the listener's addresses,
-  through a relay and directly, and that the hook gets the protocol without `conn:`.
+- [x] **1.2 `WithAuthorize` and `AllowKeys`.** `WithAuthorize` takes a function, and
+  `AllowKeys` makes one from a list of keys. Without them, everything works as before.
+  - `Bind` fails if the function is nil, instead of accepting everyone.
+  - At most 64 calls run at once in an endpoint. Then new connections are refused, so a
+    slow function doesn't keep others from being accepted while there is room.
+  - Every handshake refuses the zero public key, which anyone can sign for, and the
+    reserved protocol that listeners offer internally.
 - [ ] **1.3 `ErrUnauthorized`.** The dialer can check for it with `errors.Is`, whether the
   refusal arrives during `Dial` or on the first use of the connection. Test `Conn` and
   `Session`.
+  - `Dial` usually succeeds for a refused peer. A program that only writes, and ignores the
+    error of `Close`, may believe that it sent the data. Solve this for `Conn`.
+  - Tell code 4, not authorized, from code 1, a temporary refusal that is worth trying
+    again.
 - [ ] **1.4 `Endpoint.Disconnect`.** Ends sessions in both directions. Also check
   authorization again when a new connection is registered: it may have been approved just
-  before access was revoked. Test that race.
+  before access was revoked. Test that race. Connections are already registered while the
+  function decides, so closing the registered ones also covers those.
 - [ ] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
 
 ### Phase 2: the daemon

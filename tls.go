@@ -54,6 +54,10 @@ func newCertificate(k key.Key) (tls.Certificate, error) {
 }
 
 // remoteKey returns the public key the other side proved it owns.
+//
+// It refuses the zero key, which proves nothing: it is a weak point of the
+// curve, for which anyone can make signatures without a secret. A program that
+// ignored an error could be expecting that key by mistake.
 func remoteKey(state tls.ConnectionState) (key.PublicKey, error) {
 	if len(state.PeerCertificates) == 0 {
 		return key.PublicKey{}, errors.New("silk: peer sent no certificate")
@@ -61,6 +65,9 @@ func remoteKey(state tls.ConnectionState) (key.PublicKey, error) {
 	pk, ok := state.PeerCertificates[0].PublicKey.(ed25519.PublicKey)
 	if !ok || len(pk) != ed25519.PublicKeySize {
 		return key.PublicKey{}, errors.New("silk: peer's key is not ed25519")
+	}
+	if key.PublicKey(pk) == (key.PublicKey{}) {
+		return key.PublicKey{}, errors.New("silk: peer's key is all zeros")
 	}
 	return key.PublicKey(pk), nil
 }
@@ -90,6 +97,10 @@ func clientTLS(cert tls.Certificate, peer key.PublicKey, protocol string) *tls.C
 
 // serverTLS accepts any peer that proves it owns some key. protocols is
 // called for every connection, since listeners come and go.
+//
+// TLS calls VerifyConnection before checking the peer's signature. So it must
+// not decide who may connect: whoever only copied a public key would learn, from
+// the error, if that key is allowed. Endpoint.deliver decides it later.
 func serverTLS(cert tls.Certificate, protocols func() []string) *tls.Config {
 	base := &tls.Config{
 		MinVersion:   tls.VersionTLS13,
@@ -97,8 +108,15 @@ func serverTLS(cert tls.Certificate, protocols func() []string) *tls.Config {
 		NextProtos:   []string{noProtocol},
 		ClientAuth:   tls.RequireAnyClientCert,
 		VerifyConnection: func(state tls.ConnectionState) error {
-			_, err := remoteKey(state)
-			return err
+			if _, err := remoteKey(state); err != nil {
+				return err
+			}
+			// Offered only so that the list is never empty. No silk peer
+			// asks for it, but others could.
+			if state.NegotiatedProtocol == noProtocol {
+				return errors.New("silk: peer asked for a reserved protocol")
+			}
+			return nil
 		},
 	}
 	outer := base.Clone()
