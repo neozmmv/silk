@@ -24,6 +24,11 @@
 // Connections are QUIC: encrypted end to end and authenticated by the peers'
 // keys. A relay only sees who talks to whom and how much.
 //
+// # Who can connect
+//
+// Knowing a listener's key is enough to connect to it. Use [WithAuthorize],
+// usually with [AllowKeys], to accept only some peers.
+//
 // # More control
 //
 // Dial and Listen each create an Endpoint, and close it when nothing uses it

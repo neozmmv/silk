@@ -48,6 +48,9 @@ const (
 	codeRefused quic.ApplicationErrorCode = 1
 	codeUnused  quic.ApplicationErrorCode = 2 // another path was faster
 	codeDone    quic.ApplicationErrorCode = 3 // a Conn ended with all data read
+
+	// codeRefused may be temporary, but this is a decision about the peer.
+	codeUnauthorized quic.ApplicationErrorCode = 4
 )
 
 // tlsNoProtocol is the QUIC error for TLS alert 120, no_application_protocol.
@@ -55,6 +58,10 @@ const tlsNoProtocol quic.TransportErrorCode = 0x100 + 120
 
 // acceptBacklog is how many connections may wait for Listener.Accept.
 const acceptBacklog = 64
+
+// maxAuthorizing is how many calls to the function of WithAuthorize may run at
+// the same time.
+const maxAuthorizing = 64
 
 var quicConfig = &quic.Config{
 	HandshakeIdleTimeout: 10 * time.Second,
@@ -95,9 +102,14 @@ type Endpoint struct {
 	cert      tls.Certificate
 	lookups   []lookup.Lookup
 	fallback  []string // canonical URLs of relays to use if we listen
-	punch     bool     // look for direct paths for relayed connections
+	punching  bool     // look for direct paths for relayed connections
 	stun      []string
 	log       *slog.Logger
+	authorize func(peer key.PublicKey, protocol string) error // or nil
+
+	// authorizing has a value for each call to authorize that is running.
+	authorizing chan struct{}
+
 	packets   *packetConn
 	transport *quic.Transport // through relays, using packets
 	direct    *quic.Transport // straight to other peers, or nil
@@ -145,6 +157,9 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 	if len(cfg.relays) == 0 && len(cfg.lookups) == 0 {
 		return nil, ErrNoRelay
 	}
+	if cfg.hasAuthorize && cfg.authorize == nil {
+		return nil, errors.New("silk: WithAuthorize needs a function")
+	}
 	if cfg.key == nil {
 		k, err := key.Generate()
 		if err != nil {
@@ -158,12 +173,15 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 	e := &Endpoint{
 		key:       *cfg.key,
 		lookups:   cfg.lookups,
-		punch:     cfg.punch,
+		punching:  cfg.punch,
 		stun:      cfg.stun,
 		log:       cfg.logger,
+		authorize: cfg.authorize,
 		listeners: make(map[string]*SessionListener),
 		conns:     make(map[*quic.Conn]struct{}),
 		attempts:  make(map[*attempt]struct{}),
+
+		authorizing: make(chan struct{}, maxAuthorizing),
 	}
 	var err error
 	if e.cert, err = newCertificate(e.key); err != nil {
@@ -525,6 +543,10 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 		qc.CloseWithError(codeOK, "")
 		return nil, err
 	}
+	// We chose this peer, so there is nothing else to wait for.
+	e.mu.Lock()
+	e.punch(qc)
+	e.mu.Unlock()
 	return e.newSession(qc, peer), nil
 }
 
@@ -663,40 +685,84 @@ func (e *Endpoint) acceptLoop(ql *quic.Listener) {
 		if err != nil {
 			return // the endpoint closed
 		}
-		if !e.deliver(qc) {
-			qc.CloseWithError(codeRefused, "refused")
-		}
+		e.deliver(qc)
 	}
 }
 
-// deliver reports false if the connection can't be accepted.
-func (e *Endpoint) deliver(qc *quic.Conn) bool {
+// deliver gives a connection to the listener for its protocol, if the peer may
+// connect, or else closes it. The handshake is over, so the peer has proved that
+// it owns its key.
+//
+// It never waits for the application, which would keep others from connecting.
+func (e *Endpoint) deliver(qc *quic.Conn) {
+	refuse := func() { qc.CloseWithError(codeRefused, "refused") }
 	state := qc.ConnectionState().TLS
 	// Only TLS says who this is. The address is often a throwaway key, see
 	// packetConn.acquire.
 	remote, err := remoteKey(state)
 	if err != nil || e.track(qc) != nil {
-		return false
+		refuse()
+		return
 	}
+	e.mu.Lock()
+	l := e.listeners[state.NegotiatedProtocol]
+	e.mu.Unlock()
+	if l == nil {
+		refuse()
+		return
+	}
+	if e.authorize == nil {
+		if !e.enqueue(qc, remote, l) {
+			refuse()
+		}
+		return
+	}
+
+	select {
+	case e.authorizing <- struct{}{}:
+	default:
+		refuse() // too many calls are running
+		return
+	}
+	// Not in e.background, so that closing doesn't wait for the application.
+	go func() {
+		defer func() { <-e.authorizing }()
+		protocol := strings.TrimPrefix(l.alpn, connPrefix)
+		if err := e.authorize(remote, protocol); err != nil {
+			e.log.Debug("silk: refused a peer", "peer", remote, "protocol", protocol, "err", err)
+			qc.CloseWithError(codeUnauthorized, "unauthorized")
+			return
+		}
+		if !e.enqueue(qc, remote, l) {
+			refuse()
+		}
+	}()
+}
+
+// enqueue makes a connection wait for Accept, and only then starts looking for
+// a direct path, since that tells the peer our IP addresses. It reports false if
+// the connection can't be accepted. Much may have changed while the application
+// was deciding.
+func (e *Endpoint) enqueue(qc *quic.Conn, remote key.PublicKey, l *SessionListener) bool {
 	// Holding the lock keeps the listener from closing halfway through.
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	l := e.listeners[state.NegotiatedProtocol]
-	if l == nil {
+	// Closing the endpoint also removes its listeners.
+	if e.listeners[l.alpn] != l || qc.Context().Err() != nil {
 		return false
 	}
 	session := e.newSession(qc, remote)
 	session.protocol = strings.TrimPrefix(l.alpn, connPrefix)
 	select {
 	case l.backlog <- session:
+		e.punch(qc)
 		return true
 	default:
 		return false // the application isn't keeping up
 	}
 }
 
-// track remembers a connection until it ends, so close can close it. It also
-// starts looking for a direct path, if the connection goes through a relay.
+// track remembers a connection until it ends, so close can close it.
 func (e *Endpoint) track(qc *quic.Conn) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -704,19 +770,27 @@ func (e *Endpoint) track(qc *quic.Conn) error {
 		return e.closed
 	}
 	e.conns[qc] = struct{}{}
-	if _, relayed := qc.RemoteAddr().(peerAddr); relayed && e.punch {
-		if paths, err := e.packets.openUDP(); err != nil {
-			e.log.Warn("silk: can't look for a direct path", "err", err)
-		} else {
-			e.background.Go(newPuncher(qc, paths, e.stun).run)
-		}
-	}
 	context.AfterFunc(qc.Context(), func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		delete(e.conns, qc)
 	})
 	return nil
+}
+
+// punch starts looking for a direct path, if the connection goes through a
+// relay. This tells the peer our IP addresses, so it must be allowed to connect.
+// The caller must hold e.mu.
+func (e *Endpoint) punch(qc *quic.Conn) {
+	if _, relayed := qc.RemoteAddr().(peerAddr); !relayed || !e.punching || e.closed != nil {
+		return
+	}
+	paths, err := e.packets.openUDP()
+	if err != nil {
+		e.log.Warn("silk: can't look for a direct path", "err", err)
+		return
+	}
+	e.background.Go(newPuncher(qc, paths, e.stun).run)
 }
 
 // Close closes every listener and connection, then leaves the relay. It

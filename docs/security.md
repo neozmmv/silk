@@ -10,8 +10,9 @@
 
 ## What it leaves to you
 
-- **Who may connect.** Anyone who knows a listener's key can dial it. Knowing a key
-  is not a permission: [check who it is](./guides#accept-only-known-peers).
+- **Who may connect.** By default, anyone who knows a listener's key can connect to it.
+  Knowing a key is not a permission: [choose who may](./guides#accept-only-known-peers)
+  with `WithAuthorize`.
 - **Sharing keys.** silk can't tell whether a key belongs to the person you think.
   Exchange keys in a way you trust.
 - **Protecting the key file.** It isn't encrypted. There is no way to revoke a key:
@@ -44,7 +45,9 @@ silk does **not** hide who you are on the network:
 
 - With hole punching, peers tell each other their public and local IP addresses.
   **Anyone who can dial a listener can learn its IP address**, even if it closes the
-  connection afterwards.
+  connection afterwards. Peers refused by `WithAuthorize` don't get this far.
+- On the local network, mDNS tells a listener's IP address to whoever asks for its exact
+  key. `WithAuthorize` doesn't change that.
 - A listener chooses its relays, so whoever runs them sees the IP address of those
   who dial it.
 
@@ -60,6 +63,21 @@ itself still sees the addresses.
 | `RelayOnly(...)` | **no** | the relays |
 
 If you need to be anonymous, silk is not the right tool.
+
+## What a refused peer learns
+
+`WithAuthorize` refuses a peer after it proves that it owns its key, and before hole
+punching could tell it any IP address. The peer learns that it isn't authorized, but not
+why. It can also tell that the listener is online, and which protocol names it accepts,
+because a name that nobody listens for gives another error.
+
+Someone who only copied a public key learns nothing about who is allowed. Without the
+secret key, the answer is the same for every key.
+
+Refusing a peer only affects new connections. Those already open continue.
+
+If your function is slow, for example because it asks a database, strangers can keep it
+busy with keys they create, and others are then refused. Refuse unknown keys quickly.
 
 ## Reporting a problem
 

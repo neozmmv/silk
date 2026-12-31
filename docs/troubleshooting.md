@@ -25,6 +25,12 @@ Compare the names on both sides: `myapp/1` and `myapp/2` are different. It also 
 only one side uses [sessions](./guides#use-sessions-for-many-streams), or if one uses silk
 `v0.1.0` and the other a newer version.
 
+## "Application error 0x4 (remote): unauthorized"
+
+The other peer's `WithAuthorize` refused this one. `Dial` usually works, and this appears
+on the first use of the connection. Check that the other side allows the key that this
+peer uses now: without `WithKey`, it is a new one on every run.
+
 ## It stays on the relay
 
 `conn.Direct()` is `false` for the first moments, so give it some seconds. If it
