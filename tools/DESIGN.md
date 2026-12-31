@@ -248,14 +248,16 @@ comments and its changes to `docs/`.
 
 - [x] **1.1 Document every exported name.** In the library, the relay and
   `internal/proto`. `doc_test.go` fails when a new one has no comment.
-- [ ] **1.1b Keep secret keys out of formatted output.** `%v` prints `Key(Redacted)`, but
-  `key.Key` still leaks its bytes with `%d` and, with any verb, inside a struct that keeps
-  it in an unexported field, also through `slog`.
-  - Only storing a pointer isn't enough, because `%s` still shows what it points to.
-    Keeping the secret behind a function and implementing `fmt.Formatter` worked in a test.
-  - `MarshalPEM` must still return `ErrEmptyKey` for the zero value.
-  - Test several verbs, with the `Key` alone, inside structs, behind a pointer and in
-    `slog`, looking for its bytes in decimal, hexadecimal and plain text.
+- [x] **1.1b Keep secret keys out of formatted output.** `key.Key` keeps the secret behind a
+  function and implements `fmt.Formatter`. Every verb prints `Key(Redacted)`, except `%T`
+  and `%p`, which `fmt` handles alone and show only the type and an address.
+  - In an unexported field, `fmt` can't call `Format`, so it prints the address of the
+    function instead of `Key(Redacted)`.
+  - `slog` writes a `Key` as `{}` in JSON. It has no `MarshalText`, which would let a program
+    save a useless key without an error.
+  - `reflect.DeepEqual` is false for equal keys. Compare their public keys.
+  - New types that keep a `Key` go in the test of `redact_test.go`, which uses
+    `internal/leaktest` to look for the secret in each format.
 - [ ] **1.2 `WithAuthorize` and `AllowKeys`.** Without them, everything works as before.
   Test that a refused key never reaches `Accept` and never gets the listener's addresses,
   through a relay and directly, and that the hook gets the protocol without `conn:`.
