@@ -89,13 +89,8 @@ help and shell completion that look the same everywhere.
 
 ### Authorization (first)
 
-`WithAuthorize`, `AllowKeys` and `ErrUnauthorized` exist, and are described in their doc
-comments and in `docs/`. Still missing:
-
-```go
-// Ends every open session with a peer, for when access is revoked.
-endpoint.Disconnect(peer)
-```
+`WithAuthorize`, `AllowKeys`, `ErrUnauthorized` and `Endpoint.Disconnect` exist, and are
+described in their doc comments and in `docs/`. What matters for `silkd`:
 
 - The function runs after the handshake, in `Endpoint.deliver`, and before hole punching. It
   can't run in `VerifyConnection`, as first planned: TLS calls that before checking the
@@ -106,6 +101,9 @@ endpoint.Disconnect(peer)
   changes with others or with v0.2.x. `DialSession` doesn't wait.
 - When revoking, update the list first and disconnect second, so that the peer can't
   come back in between.
+- `Disconnect` doesn't stop `silkd` from dialing the peer again, and `WithAuthorize` isn't
+  asked about dialed connections. Anything that reconnects by itself must check the list
+  before dialing, and again after.
 - A refused peer can still find out which protocols are listened for, because the TLS
   library refuses unknown ones before knowing who asks, with another error.
 - Authorization doesn't hide a listener from the local network: mDNS still answers
@@ -269,15 +267,14 @@ comments and its changes to `docs/`.
   - A listener refuses new connections when 128 wait for `Accept`, instead of leaving `Dial`
     waiting.
   - The identifier in the certificate can't change after v0.3.0 is released.
-- [ ] **1.4 `Endpoint.Disconnect`.** Ends sessions in both directions, with code 4 so that
-  the other side gets `ErrUnauthorized`. Authorization doesn't need to be checked a second
-  time, because connections are registered before the function runs:
-  - One registered before `Disconnect` is closed by it, even if the function is still
-    deciding, and is then never delivered. One registered later is decided with the new list.
-  - This needs a function that reads the current list each time. `AllowKeys` doesn't: it
-    copies its keys.
-  - Connections are registered without the peer's key, which `Disconnect` needs. Test the
-    race between approving, revoking and starting hole punching.
+- [x] **1.4 `Endpoint.Disconnect`.** Ends every connection with a peer, accepted or dialed,
+  with code 4, and dials in progress. It returns nothing, and doesn't wait for the peer or
+  the application. Authorization isn't checked a second time, because connections are
+  registered before the function runs.
+  - The function must read the current list each time. `AllowKeys` doesn't: it copies its
+    keys.
+  - The other side gets `ErrUnauthorized` even if it is still allowed.
+  - `silk.Listen` and `silk.Dial` don't give access to it. It needs `silk.Bind`.
 - [ ] **1.5 Release the library.** Done by the maintainer. The tools depend on this version.
 
 ### Phase 2: the daemon
