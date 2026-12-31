@@ -174,7 +174,8 @@ func WithKey(k key.Key) Option {
 //
 // Closing the endpoint or the listener doesn't wait for the function, and what
 // it decides afterwards has no effect. It isn't called again for connections
-// already open, so refusing a peer later doesn't end them.
+// already open, so refusing a peer later doesn't end them. Use
+// [Endpoint.Disconnect] for that.
 //
 // A refused peer can still find out that the endpoint is online and which
 // protocols it listens for. On the local network, mDNS also gives the
@@ -189,8 +190,9 @@ func WithAuthorize(authorize func(peer key.PublicKey, protocol string) error) Op
 var errNotAllowed = errors.New("silk: peer is not in the list of allowed keys")
 
 // AllowKeys returns a function for [WithAuthorize] that accepts only the given
-// peers, for any protocol. With no keys, it refuses everyone. Changing the slice
-// afterwards has no effect.
+// peers, for any protocol. With no keys, it refuses everyone. The list can't be
+// changed, and changing the slice afterwards has no effect. For one that changes
+// while the program runs, see the example of [Endpoint.Disconnect].
 //
 // The zero PublicKey is ignored, because anyone could pretend to own it.
 func AllowKeys(keys ...key.PublicKey) func(peer key.PublicKey, protocol string) error {

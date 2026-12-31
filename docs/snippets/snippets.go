@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/neozmmv/silk"
@@ -180,6 +181,61 @@ func authorize(isFriend, isAdmin func(key.PublicKey) bool) (*silk.Endpoint, erro
 	return ep, err
 }
 
+// #region friends
+// friends can change while the program runs. Several goroutines use it.
+type friends struct {
+	mu      sync.RWMutex
+	allowed map[key.PublicKey]bool
+}
+
+func (f *friends) has(peer key.PublicKey) bool {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.allowed[peer]
+}
+
+func (f *friends) authorize(peer key.PublicKey, _ string) error {
+	if !f.has(peer) {
+		return errors.New("not a friend")
+	}
+	return nil
+}
+
+// revoke changes the list first, so that the peer can't come back in between.
+func (f *friends) revoke(ep *silk.Endpoint, peer key.PublicKey) {
+	f.mu.Lock()
+	delete(f.allowed, peer)
+	f.mu.Unlock()
+	ep.Disconnect(peer)
+}
+
+// #endregion friends
+
+func revocable(list *friends) (*silk.Endpoint, error) {
+	// #region revocable
+	ep, err := silk.Bind(context.Background(), silk.WithAuthorize(list.authorize))
+	// #endregion revocable
+	return ep, err
+}
+
+// #region reconnect
+// keepConnected dials a friend again whenever the connection ends.
+func keepConnected(ep *silk.Endpoint, list *friends, peer key.PublicKey, handle func(net.Conn)) {
+	for list.has(peer) {
+		conn, err := ep.Dial(peer.String(), "myapp/1")
+		if err == nil {
+			// It may have been revoked just before Dial began.
+			if list.has(peer) {
+				handle(conn) // your own function, until the connection ends
+			}
+			conn.Close()
+		}
+		time.Sleep(3 * time.Second)
+	}
+}
+
+// #endregion reconnect
+
 func dialErrors(peerKey string) error {
 	// #region errors
 	conn, err := silk.Dial(peerKey, "myapp/1")
@@ -189,7 +245,7 @@ func dialErrors(peerKey string) error {
 	case errors.Is(err, silk.ErrPeerOffline):
 		// Found, but not connected to its relay right now.
 	case errors.Is(err, silk.ErrUnauthorized):
-		// Online, but it doesn't allow this peer's key.
+		// Online, but it doesn't allow this peer's key, or just disconnected it.
 	case errors.Is(err, silk.ErrProtocolRefused):
 		// Online, but not listening for "myapp/1".
 	case err != nil:

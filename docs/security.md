@@ -77,7 +77,9 @@ today means that it uses `WithAuthorize`. Relays can't see it.
 Someone who only copied a public key learns nothing about who is allowed. Without the
 secret key, the answer is the same for every key.
 
-Refusing a peer only affects new connections. Those already open continue.
+Refusing a peer only affects new connections. To end those already open, change your list
+and then [disconnect the peer](./guides#revoke-access). It keeps what it already learned,
+such as your IP address.
 
 If your function is slow, for example because it asks a database, strangers can keep it
 busy with keys they create, and others are then refused. Refuse unknown keys quickly.

@@ -143,7 +143,14 @@ an answer, packets go through the relay again.
 | Waiting for `WithAuthorize` | 64 connections for each endpoint, more are refused |
 
 A connection that is refused for now, because of these limits or a listener that closed,
-ends with code 1. Code 4 means that the peer isn't authorized.
+ends with code 1. Code 4 means that the peer isn't authorized, or that the other side called
+`Disconnect`.
+
+`Disconnect` finds the connections by the key that TLS proved, whichever side dialed and
+whatever path they use. They are registered before `WithAuthorize` is asked, so one that is
+still being decided is ended too, and a later approval has no effect. A dial that hasn't
+completed its handshake is given up without telling the other side, which has no connection
+to close yet.
 
 ### Normal connections
 

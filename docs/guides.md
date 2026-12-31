@@ -63,7 +63,8 @@ function:
   run at once, and more connections are refused.
 - The error stays on your side. The other peer's `Dial` waits for the decision and only
   gets `ErrUnauthorized`.
-- Refusing a peer later doesn't end the connections it already has.
+- Refusing a peer later doesn't end the connections it already has. To do that,
+  [revoke access](#revoke-access).
 
 ::: info Needs v0.3.0
 `WithAuthorize`, `AllowKeys` and `ErrUnauthorized` need silk v0.3.0 or newer. The dialer
@@ -72,6 +73,31 @@ the connection fails when used, with a generic error.
 :::
 
 After accepting, `conn.RemoteAddr()` is the other side's key, which can't be faked.
+
+## Revoke access
+
+The list of `AllowKeys` can't change. To add and remove peers while the program runs, keep
+your own:
+
+<<< ./snippets/snippets.go#friends{go}
+
+<<< ./snippets/snippets.go#revocable{go}
+
+`Disconnect` ends every connection with that peer, and dials to it in progress:
+
+- **Change the list first.** `Disconnect` doesn't block the peer. In the opposite order, it
+  could connect again in between.
+- **Data may be lost.** What was already written may never arrive.
+- **The other side gets `ErrUnauthorized`,** even if you still allow it.
+
+It doesn't stop your own program from dialing that peer again either, and `WithAuthorize`
+isn't asked about connections that you dial. If your program reconnects by itself, as
+[the mesh](#build-a-small-mesh) does, it must look at the list too:
+
+<<< ./snippets/snippets.go#reconnect{go}
+
+`Disconnect` is a method of an endpoint, so use `silk.Bind` instead of `silk.Listen`. It
+needs silk v0.3.0 or newer.
 
 ## Use one endpoint
 

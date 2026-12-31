@@ -40,13 +40,15 @@ var (
 	ErrProtocolRefused = errors.New("silk: peer does not accept this protocol")
 
 	// ErrUnauthorized is returned when the peer doesn't let this endpoint's key
-	// connect, see [WithAuthorize]. Trying again won't help until the peer
-	// changes that.
+	// connect, see [WithAuthorize]. Then trying again won't help until the peer
+	// changes that. It can also mean that the peer called [Endpoint.Disconnect],
+	// even if it still allows this key, and trying again may work. The error
+	// doesn't tell one from the other.
 	//
 	// Dial returns it if both peers use silk v0.3.0 or newer. DialSession
 	// usually works, because it doesn't wait for the peer's decision, and the
 	// methods of [Session] and [Stream] return it afterwards. Those of [Conn]
-	// do too, if the peer ends the connection for this reason.
+	// do too, if the peer ends the connection later.
 	//
 	// Except from Dial, the error also matches [net.ErrClosed], as any other
 	// about a connection that ended. So check for ErrUnauthorized first, or a
@@ -57,6 +59,9 @@ var (
 	// for a protocol.
 	ErrProtocolInUse = errors.New("silk: already listening for this protocol")
 )
+
+// errDisconnected ends the dials that Disconnect finds in progress.
+var errDisconnected = fmt.Errorf("silk: disconnected by this endpoint: %w", net.ErrClosed)
 
 // Codes sent to the other side when closing a connection.
 const (
@@ -142,8 +147,22 @@ type Endpoint struct {
 	closed    error                       // why the endpoint closed, nil while open
 	accepting bool                        // the accept loop was started
 	listeners map[string]*SessionListener // by TLS protocol name
-	conns     map[*quic.Conn]struct{}
+	conns     map[*quic.Conn]*tracked
+	dials     map[*dialing]struct{}
 	attempts  map[*attempt]struct{}
+}
+
+// tracked is what we know about a connection that hasn't ended.
+type tracked struct {
+	peer         key.PublicKey
+	disconnected bool // by Disconnect, which is about to close it
+}
+
+// dialing is a dial that has no connection to return yet. cancel ends it with
+// an error.
+type dialing struct {
+	peer   key.PublicKey
+	cancel context.CancelCauseFunc
 }
 
 // attempt is a handshake in progress. cancel ends it with an error.
@@ -196,7 +215,8 @@ func newEndpoint(ctx context.Context, cfg *config) (*Endpoint, error) {
 		log:       cfg.logger,
 		authorize: cfg.authorize,
 		listeners: make(map[string]*SessionListener),
-		conns:     make(map[*quic.Conn]struct{}),
+		conns:     make(map[*quic.Conn]*tracked),
+		dials:     make(map[*dialing]struct{}),
 		attempts:  make(map[*attempt]struct{}),
 
 		authorizing: make(chan struct{}, maxAuthorizing),
@@ -305,6 +325,8 @@ func (e *Endpoint) DialContext(ctx context.Context, peer, protocol string) (*Con
 		switch {
 		case errors.Is(err, ErrUnauthorized):
 			err = ErrUnauthorized // nothing was open yet, so not net.ErrClosed
+		case e.disconnectedByUs(s.quic):
+			err = errDisconnected
 		case ctx.Err() != nil:
 			err = context.Cause(ctx)
 		case e.ctx.Err() != nil:
@@ -352,6 +374,16 @@ func (e *Endpoint) dialSession(ctx context.Context, peerKey, protocol, prefix st
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	defer context.AfterFunc(e.ctx, func() { cancel(context.Cause(e.ctx)) })()
+
+	d := &dialing{peer, cancel}
+	e.mu.Lock()
+	e.dials[d] = struct{}{}
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		delete(e.dials, d)
+	}()
 
 	session, err := e.dial(ctx, peer, prefix+protocol)
 	if err != nil {
@@ -586,14 +618,9 @@ func (e *Endpoint) dialAddr(ctx context.Context, addr net.Addr, peer key.PublicK
 		return nil, err
 	}
 	context.AfterFunc(qc.Context(), release)
-	if err := e.track(qc); err != nil {
-		qc.CloseWithError(codeOK, "")
+	if err := e.trackDialed(ctx, qc, peer); err != nil {
 		return nil, err
 	}
-	// We chose this peer, so there is nothing else to wait for.
-	e.mu.Lock()
-	e.punch(qc)
-	e.mu.Unlock()
 	s := e.newSession(qc, peer)
 	s.confirms = confirmsConns(qc.ConnectionState().TLS)
 	return s, nil
@@ -744,25 +771,27 @@ func (e *Endpoint) acceptLoop(ql *quic.Listener) {
 //
 // It never waits for the application, which would keep others from connecting.
 func (e *Endpoint) deliver(qc *quic.Conn) {
-	refuse := func() { qc.CloseWithError(codeRefused, "refused") }
 	state := qc.ConnectionState().TLS
 	// Only TLS says who this is. The address is often a throwaway key, see
 	// packetConn.acquire.
 	remote, err := remoteKey(state)
-	if err != nil || e.track(qc) != nil {
-		refuse()
+	if err != nil {
+		e.refuse(qc)
 		return
 	}
+	// Before asking the application, so that Disconnect either finds this
+	// connection, or was called early enough for the answer to be up to date.
 	e.mu.Lock()
+	err = e.track(qc, remote)
 	l := e.listeners[state.NegotiatedProtocol]
 	e.mu.Unlock()
-	if l == nil {
-		refuse()
+	if err != nil || l == nil {
+		e.refuse(qc)
 		return
 	}
 	if e.authorize == nil {
 		if !e.enqueue(qc, remote, l) {
-			refuse()
+			e.refuse(qc)
 		}
 		return
 	}
@@ -770,7 +799,7 @@ func (e *Endpoint) deliver(qc *quic.Conn) {
 	select {
 	case e.authorizing <- struct{}{}:
 	default:
-		refuse() // too many calls are running
+		e.refuse(qc) // too many calls are running
 		return
 	}
 	// Not in e.background, so that closing doesn't wait for the application.
@@ -783,9 +812,31 @@ func (e *Endpoint) deliver(qc *quic.Conn) {
 			return
 		}
 		if !e.enqueue(qc, remote, l) {
-			refuse()
+			e.refuse(qc)
 		}
 	}()
+}
+
+// refuse closes a connection that can't be accepted now.
+func (e *Endpoint) refuse(qc *quic.Conn) {
+	if e.disconnectedByUs(qc) {
+		// Disconnect is closing it too. Whoever is first must say the same.
+		qc.CloseWithError(codeUnauthorized, "unauthorized")
+		return
+	}
+	qc.CloseWithError(codeRefused, "refused")
+}
+
+// disconnectedByUs reports whether Disconnect ended a connection, or is about to.
+func (e *Endpoint) disconnectedByUs(qc *quic.Conn) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if c := e.conns[qc]; c != nil {
+		return c.disconnected
+	}
+	// It has ended and is forgotten, but still knows why.
+	app, ok := errors.AsType[*quic.ApplicationError](context.Cause(qc.Context()))
+	return ok && !app.Remote && app.ErrorCode == codeUnauthorized
 }
 
 // enqueue makes a connection wait for Accept, and only then starts looking for
@@ -800,6 +851,11 @@ func (e *Endpoint) enqueue(qc *quic.Conn, remote key.PublicKey, l *SessionListen
 	if e.listeners[l.alpn] != l || qc.Context().Err() != nil {
 		return false
 	}
+	// Disconnect closes connections after releasing the lock, so this one may
+	// still look open.
+	if c := e.conns[qc]; c == nil || c.disconnected {
+		return false
+	}
 	session := e.newSession(qc, remote)
 	session.protocol = strings.TrimPrefix(l.alpn, connPrefix)
 	session.confirms = e.confirms
@@ -812,14 +868,38 @@ func (e *Endpoint) enqueue(qc *quic.Conn, remote key.PublicKey, l *SessionListen
 	}
 }
 
-// track remembers a connection until it ends, so close can close it.
-func (e *Endpoint) track(qc *quic.Conn) error {
+// trackDialed remembers a connection that we dialed and starts looking for a
+// direct path, or else closes it. ctx is of the dial: if it has ended, because of
+// Disconnect or because another path was faster, nobody will use the connection.
+//
+// Disconnect ends dials while holding the lock. So a handshake that completes at
+// the same time is either tracked before, and closed by it, or stops here.
+func (e *Endpoint) trackDialed(ctx context.Context, qc *quic.Conn, peer key.PublicKey) error {
 	e.mu.Lock()
-	defer e.mu.Unlock()
+	err, code := context.Cause(ctx), codeUnused
+	if err == nil {
+		err, code = e.track(qc, peer), codeOK
+	}
+	if err == nil {
+		e.punch(qc) // we chose this peer, so there is nothing else to wait for
+	}
+	e.mu.Unlock()
+	if errors.Is(err, errDisconnected) {
+		code = codeUnauthorized
+	}
+	if err != nil {
+		qc.CloseWithError(code, "")
+	}
+	return err
+}
+
+// track remembers a connection until it ends, so that close and Disconnect can
+// close it. The caller must hold e.mu.
+func (e *Endpoint) track(qc *quic.Conn, peer key.PublicKey) error {
 	if e.closed != nil {
 		return e.closed
 	}
-	e.conns[qc] = struct{}{}
+	e.conns[qc] = &tracked{peer: peer}
 	context.AfterFunc(qc.Context(), func() {
 		e.mu.Lock()
 		defer e.mu.Unlock()
@@ -841,6 +921,50 @@ func (e *Endpoint) punch(qc *quic.Conn) {
 		return
 	}
 	e.background.Go(newPuncher(qc, paths, e.stun).run)
+}
+
+// Disconnect ends every connection with a peer: each [Session] and [Conn],
+// accepted or dialed, those that the function of [WithAuthorize] is still
+// deciding about, and dials to the peer in progress. It does nothing if there
+// are none. Other peers aren't affected.
+//
+// It doesn't block the peer, which can connect again if it is allowed. To revoke
+// access, first change what the function of WithAuthorize answers, and only then
+// call Disconnect. In the opposite order, the peer could come back in between.
+// This needs a function that looks at a list that can change. The list of
+// [AllowKeys] can't.
+//
+// It also doesn't stop this endpoint from dialing the peer again, and
+// WithAuthorize isn't asked about connections that this endpoint dials. A program
+// that reconnects by itself must stop doing it for a revoked peer. To be sure, it
+// can check its list again after Dial returns, before using the connection.
+//
+// When Disconnect returns, the connections have ended on this side, and methods
+// that use them fail with an error that matches [net.ErrClosed]. It doesn't wait
+// for the peer, nor for the application, so it can be called from the function of
+// WithAuthorize. The peer gets [ErrUnauthorized] if it uses silk v0.3.0 or newer.
+// It isn't told if it can't be reached, or if a dial hadn't completed its handshake.
+//
+// Data already written may never arrive, even if Write succeeded. To deliver it,
+// use [Conn.Close] instead.
+//
+// It is safe to call from several goroutines.
+func (e *Endpoint) Disconnect(peer key.PublicKey) {
+	var closing sync.WaitGroup
+	e.mu.Lock()
+	for d := range e.dials {
+		if d.peer == peer {
+			d.cancel(errDisconnected)
+		}
+	}
+	for qc, c := range e.conns {
+		if c.peer == peer {
+			c.disconnected = true
+			closing.Go(func() { qc.CloseWithError(codeUnauthorized, "unauthorized") })
+		}
+	}
+	e.mu.Unlock()
+	closing.Wait()
 }
 
 // Close closes every listener and connection, then leaves the relay. It
