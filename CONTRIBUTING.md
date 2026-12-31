@@ -1,10 +1,60 @@
 # Contributing
 
-Use branches and [Conventional Commits](https://www.conventionalcommits.org).
+Contributions are made through pull requests to `master`.
+
+- **One pull request for each feature, fix or other change.** Two fixes that don't
+  depend on each other are two pull requests.
+- **Include its tests and documentation.** A change isn't finished without them.
+- **Open an issue first** for large changes, new dependencies, or anything that changes
+  the public API or how peers talk to each other.
+- **Security problems** are reported in private, see
+  [Security and privacy](https://neozmmv.github.io/silk/security#reporting-a-problem).
+
+## Commits
+
+Commit messages and pull request titles always follow
+[Conventional Commits](https://www.conventionalcommits.org): `type(scope): description`.
+The scope is optional.
+
+| Type | For |
+|---|---|
+| `feat` | A new feature |
+| `fix` | A bug fix |
+| `docs` | Only documentation |
+| `refactor` | Code changes that don't change behavior |
+| `perf` | Better performance |
+| `test` | Only tests |
+| `build`, `ci` | Dependencies, builds and workflows |
+
+```txt
+feat(relay): listen on port 7455 by default
+fix(lookup): start mdns on networks without a default route
+feat!: make Dial and Listen work like the net package
+```
+
+A `!` marks a breaking change. Explain in the commit body what users have to change.
+
+## Checks
+
+CI runs these on every pull request:
 
 ```sh
+test -z "$(gofmt -l .)"
+go mod tidy -diff
 go vet ./...
+GOOS=windows go vet ./...
+GOOS=darwin go vet ./...
 go test -race ./...
+```
+
+## Code documentation
+
+The [API reference](https://pkg.go.dev/github.com/neozmmv/silk) is made from the comments
+in the code, so everything exported needs a doc comment that is complete and up to date.
+See the rules in [AGENTS.md](AGENTS.md#code-documentation), and check the result with:
+
+```sh
+go doc -all .
 ```
 
 ## Docs
