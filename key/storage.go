@@ -26,10 +26,11 @@ var (
 // MarshalPEM encodes the secret key as PKCS #8 PEM. The result is NOT
 // encrypted: whoever has it can impersonate this identity.
 func (k Key) MarshalPEM() ([]byte, error) {
-	if len(k.secret) != ed25519.PrivateKeySize {
+	sk := k.private()
+	if len(sk) != ed25519.PrivateKeySize {
 		return nil, ErrEmptyKey
 	}
-	der, err := x509.MarshalPKCS8PrivateKey(k.secret)
+	der, err := x509.MarshalPKCS8PrivateKey(sk)
 	if err != nil {
 		return nil, fmt.Errorf("key: marshal: %w", err)
 	}
@@ -50,7 +51,7 @@ func ParsePEM(data []byte) (Key, error) {
 	if !ok {
 		return Key{}, fmt.Errorf("%w: not an ed25519 key", ErrInvalidKey)
 	}
-	return Key{secret: sk}, nil
+	return newKey(sk), nil
 }
 
 // Save writes the secret key to a new file that only the current user can

@@ -10,6 +10,7 @@ import (
 	"crypto/ed25519"
 	"encoding/base32"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -23,10 +24,36 @@ type PublicKey [ed25519.PublicKeySize]byte
 // derived. Whoever has it can impersonate the peer, so keep it out of logs,
 // errors and command lines.
 //
+// Printing or logging a Key, or something that keeps one, doesn't show the
+// secret. Only [Key.MarshalPEM] and [Key.Save] write it.
+//
+// Keys can't be compared with ==, and [reflect.DeepEqual] reports false even for
+// equal ones. Compare what [Key.Public] returns instead.
+//
 // The zero value is not a valid key. Get one from [Generate], [Load],
 // [LoadOrGenerate] or [ParsePEM].
 type Key struct {
-	secret ed25519.PrivateKey
+	// secret returns the secret key, and is nil in the zero value. It is a
+	// function because fmt ignores the methods of a Key in an unexported field
+	// and prints what is inside, following some pointers. Of a function, it can
+	// only print the address.
+	secret func() ed25519.PrivateKey
+}
+
+// redacted is what is shown instead of a Key.
+const redacted = "Key(Redacted)"
+
+// newKey keeps sk, which must not change afterwards.
+func newKey(sk ed25519.PrivateKey) Key {
+	return Key{secret: func() ed25519.PrivateKey { return sk }}
+}
+
+// private returns the secret key, or nil for the zero value.
+func (k Key) private() ed25519.PrivateKey {
+	if k.secret == nil {
+		return nil
+	}
+	return k.secret()
 }
 
 // Generate creates a new ED25519 pair.
@@ -35,30 +62,37 @@ func Generate() (Key, error) {
 	if err != nil {
 		return Key{}, err
 	}
-	return Key{secret: sk}, err
+	return newKey(sk), nil
 }
 
 // SECRET KEY FUNCTIONS
 
 // Public gets the public ED25519 key derived from the secret key.
 func (k Key) Public() PublicKey {
-	pk := PublicKey(k.secret.Public().(ed25519.PublicKey))
+	pk := PublicKey(k.private().Public().(ed25519.PublicKey))
 	return pk
 }
 
-// String redacts the secret key
+// String returns "Key(Redacted)", never the secret key.
 func (k Key) String() string {
-	return "Key(Redacted)"
+	return redacted
 }
 
-// GoString redacts the secret key
+// GoString returns the same as [Key.String].
 func (k Key) GoString() string {
-	return "Key(Redacted)"
+	return redacted
+}
+
+// Format implements [fmt.Formatter]. It writes the same as [Key.String] for
+// every verb and flag, because verbs such as %d would otherwise ignore String
+// and print the fields of the Key.
+func (k Key) Format(f fmt.State, _ rune) {
+	io.WriteString(f, redacted)
 }
 
 // Sign signs a byte array with the private key.
 func (k Key) Sign(msg []byte) []byte {
-	sig := ed25519.Sign(k.secret, msg)
+	sig := ed25519.Sign(k.private(), msg)
 	return sig
 }
 

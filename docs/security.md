@@ -16,6 +16,9 @@
   Exchange keys in a way you trust.
 - **Protecting the key file.** It isn't encrypted. There is no way to revoke a key:
   if one leaks, create a new one and tell your peers.
+- **Protecting the key in your program.** Printing or logging a `Key`, or something
+  that keeps one, doesn't show the secret. `MarshalPEM` returns it unencrypted, so
+  don't log its result.
 
 silk is young and has not been audited by independent security experts.
 
