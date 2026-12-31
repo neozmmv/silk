@@ -158,6 +158,11 @@ sends a first report, with the number 0, once it has decided and without waiting
 `Accept`. `Dial` waits for that report, which takes one more round trip. The first answer
 to a request arrives after 3 round trips instead of 2.
 
+Closing with code 3 also confirms the connection. A listener that accepts and closes at
+once, without sending anything, only does that after deciding, and closing can discard the
+first report before the dialer reads it. `Dial` then works, and reading gives the end of the
+data.
+
 Listeners before v0.3.0 never send this first report, so `Dial` must know when to wait. A
 listener that confirms says so in the certificate that it accepts connections with, using
 an extension:

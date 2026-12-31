@@ -165,6 +165,55 @@ func TestDialGivesUpWithoutConfirmation(t *testing.T) {
 	eventually(t, ctx, "the private endpoint ends", func() bool { return runtime.NumGoroutine() <= before })
 }
 
+// A listener can close a connection right after accepting it. Closing discards
+// the report that confirms it, if the dialer hasn't read it yet.
+func TestDialWorksIfTheListenerClosesAtOnce(t *testing.T) {
+	r := startRelay(t)
+	for name, opts := range map[string][]Option{
+		"with WithAuthorize":    {WithAuthorize(allowAll)},
+		"without WithAuthorize": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := testContext(t)
+			server, client := bind(t, r, opts...), bind(t, r)
+			ln, err := server.Listen(testProtocol)
+			if err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for {
+					c, err := ln.Accept()
+					if err != nil {
+						return
+					}
+					c.Close()
+				}
+			}()
+			const attempts = 200
+			failed := 0
+			var last error
+			check := func(c *Conn, err error) {
+				if err == nil {
+					_, err = c.Read(make([]byte, 1))
+					c.Close()
+				}
+				if err != io.EOF {
+					failed++
+					last = err
+				}
+			}
+			for range attempts {
+				check(client.DialContext(ctx, server.Key().String(), testProtocol))
+			}
+			// Its private endpoint may close before Dial returns.
+			check(DialContext(ctx, server.Key().String(), testProtocol, r.options()...))
+			if failed > 0 {
+				t.Errorf("%d of %d failed, the last with: %v", failed, attempts+1, last)
+			}
+		})
+	}
+}
+
 func TestDialEndsWhenItsEndpointCloses(t *testing.T) {
 	ctx := testContext(t)
 	r := startRelay(t)

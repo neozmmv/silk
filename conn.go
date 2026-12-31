@@ -107,7 +107,10 @@ func openConn(ctx context.Context, s *Session) (*Conn, error) {
 		return nil, err
 	}
 	if s.confirms {
-		if err := waitReport(ctx, reports); err != nil {
+		// A clean close confirms it too. The application only gets to close what
+		// it accepted, and closing discards a report that we haven't read yet.
+		// As without confirmation, Dial works and Read returns io.EOF.
+		if err := waitReport(ctx, reports); err != nil && !closedCleanly(err) {
 			return nil, err
 		}
 	}
