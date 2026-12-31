@@ -30,7 +30,7 @@ func TestFormattingNeverShowsSecret(t *testing.T) {
 
 	for name, v := range map[string]any{
 		// Not from Bind: formatting an endpoint that is running is a data race.
-		"Endpoint":    &Endpoint{key: k, cert: cert, packets: packets},
+		"Endpoint":    &Endpoint{key: k, cert: cert, acceptCert: cert, packets: packets},
 		"signer":      signer{k},
 		"certificate": cert,
 		"client TLS":  clientTLS(cert, k.Public(), testProtocol),

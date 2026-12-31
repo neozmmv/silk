@@ -25,11 +25,13 @@ Compare the names on both sides: `myapp/1` and `myapp/2` are different. It also 
 only one side uses [sessions](./guides#use-sessions-for-many-streams), or if one uses silk
 `v0.1.0` and the other a newer version.
 
-## "Application error 0x4 (remote): unauthorized"
+## "peer does not allow this key to connect"
 
-The other peer's `WithAuthorize` refused this one. `Dial` usually works, and this appears
-on the first use of the connection. Check that the other side allows the key that this
-peer uses now: without `WithKey`, it is a new one on every run.
+The other peer's `WithAuthorize` refused this one (`ErrUnauthorized`). Check that it allows
+the key that this peer uses now: without `WithKey`, it is a new one on every run.
+
+With silk before v0.3.0, `Dial` works and the connection then fails with
+`Application error 0x4 (remote): unauthorized`.
 
 ## It stays on the relay
 

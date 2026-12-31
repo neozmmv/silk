@@ -94,7 +94,7 @@ func TestRefusedPeerNeverReachesAccept(t *testing.T) {
 				}
 			}
 
-			// Dialing may work, but then the connection must end.
+			// Dialing a session may work, but then it must end.
 			if s, err := stranger.DialSession(ctx, peer, "sessions/1"); err == nil {
 				select {
 				case <-s.Context().Done():
@@ -102,10 +102,8 @@ func TestRefusedPeerNeverReachesAccept(t *testing.T) {
 					t.Fatal("the stranger's session stayed open")
 				}
 			}
-			if c, err := stranger.DialContext(ctx, peer, "conns/1"); err == nil {
-				if _, err := c.Read(make([]byte, 1)); err == nil || err == io.EOF {
-					t.Fatalf("the stranger's connection: got %v, want an error", err)
-				}
+			if _, err := stranger.DialContext(ctx, peer, "conns/1"); !errors.Is(err, ErrUnauthorized) {
+				t.Errorf("the stranger's Dial: got %v, want ErrUnauthorized", err)
 			}
 
 			if _, err := friend.DialSession(ctx, peer, "sessions/1"); err != nil {
@@ -305,7 +303,7 @@ func TestZeroKeyIsRefused(t *testing.T) {
 		ctx := testContext(t)
 		records := localMemory{newMemory()}
 		attacker, client := bindLocal(t, records), bindLocal(t, records)
-		attacker.cert = zeroKeyCertificate(t)
+		attacker.acceptCert = zeroKeyCertificate(t)
 		listenOn(t, attacker)
 		records.waitFor(t, attacker.Key())
 		info, err := records.Resolve(ctx, attacker.Key())

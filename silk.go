@@ -55,6 +55,9 @@ const (
 // Listener.Key prints. protocol names what the application speaks, like
 // "myapp/1", and the peer must be listening for the same name.
 //
+// If the peer uses [WithAuthorize], Dial waits for its decision, but not for it
+// to call Accept. The error matches [ErrUnauthorized] if it refuses.
+//
 // It gives up after 30 seconds. Use DialContext for another limit.
 func Dial(peer, protocol string, opts ...Option) (*Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dialTimeout)

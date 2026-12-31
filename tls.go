@@ -6,10 +6,13 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"fmt"
 	"io"
 	"math/big"
+	"slices"
 	"time"
 
 	"github.com/neozmmv/silk/key"
@@ -17,11 +20,23 @@ import (
 
 // Both peers prove who they are with TLS. Each presents a certificate that
 // is only a container for its public key: nothing in it is trusted except
-// that key, and the TLS handshake proves the peer has the matching secret.
+// that key, and the TLS handshake proves the peer has the matching secret. A
+// listener's may also say something about itself, see confirmsOID.
 
 // noProtocol is offered when nothing is listening, because an empty list
 // would make TLS accept every protocol instead of none.
 const noProtocol = "silk/none"
+
+// confirmsOID identifies a certificate extension that means: this listener
+// confirms every Conn it accepts, by sending a first report. Dial waits for it
+// only then, since listeners before v0.3.0 never send one. See openConn.
+//
+// 2.25 is for numbers that anyone can make without registering them. They should
+// be 128-bit UUIDs, but Go refuses certificates with a number over 31 bits in an
+// identifier, and older versions of silk couldn't connect anymore. So this one
+// has the first 32 bits, without the highest, of the SHA-256 of "silk: this
+// listener confirms every connection". It must never change.
+var confirmsOID = asn1.ObjectIdentifier{2, 25, 648036801}
 
 // signer lets crypto/tls and crypto/x509 sign with a silk key.
 type signer struct{ key key.Key }
@@ -38,19 +53,32 @@ func (s signer) Sign(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, e
 	return s.key.Sign(msg), nil
 }
 
-func newCertificate(k key.Key) (tls.Certificate, error) {
+// newCertificate makes a certificate for k. Older versions of silk ignore
+// extensions, as long as they aren't critical.
+func newCertificate(k key.Key, extensions ...pkix.Extension) (tls.Certificate, error) {
 	s := signer{k}
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		// Nobody checks these dates: the key is the identity.
-		NotBefore: time.Unix(0, 0),
-		NotAfter:  time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		NotBefore:       time.Unix(0, 0),
+		NotAfter:        time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC),
+		ExtraExtensions: extensions,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, s.Public(), s)
 	if err != nil {
 		return tls.Certificate{}, fmt.Errorf("silk: create certificate: %w", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: s}, nil
+}
+
+// confirmsConns reports whether the other side said that it confirms every Conn.
+// It must only be used after the handshake: before, nothing proves that the
+// certificate comes from the owner of the key.
+func confirmsConns(state tls.ConnectionState) bool {
+	return len(state.PeerCertificates) > 0 &&
+		slices.ContainsFunc(state.PeerCertificates[0].Extensions, func(e pkix.Extension) bool {
+			return e.Id.Equal(confirmsOID)
+		})
 }
 
 // remoteKey returns the public key the other side proved it owns.

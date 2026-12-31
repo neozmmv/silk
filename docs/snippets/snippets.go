@@ -188,6 +188,8 @@ func dialErrors(peerKey string) error {
 		// No record: never started, only just started, or a wrong key.
 	case errors.Is(err, silk.ErrPeerOffline):
 		// Found, but not connected to its relay right now.
+	case errors.Is(err, silk.ErrUnauthorized):
+		// Online, but it doesn't allow this peer's key.
 	case errors.Is(err, silk.ErrProtocolRefused):
 		// Online, but not listening for "myapp/1".
 	case err != nil:
