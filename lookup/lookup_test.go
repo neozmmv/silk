@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/anacrolix/dht/v2"
+	"github.com/anacrolix/dht/v2/krpc"
+	"github.com/anacrolix/torrent/bencode"
 	"golang.org/x/time/rate"
 
 	"github.com/neozmmv/silk/key"
@@ -265,6 +267,62 @@ func TestDHT(t *testing.T) {
 
 	if _, err := resolver.Resolve(ctx, newKey(t).Public()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown key: got %v, want ErrNotFound", err)
+	}
+}
+
+// Anyone can send packets to a DHT node. Decoding deeply nested ones must not
+// cost much, nor stop it from working.
+func TestDHTSurvivesNestedPackets(t *testing.T) {
+	const depth = 4000 // the most that fits in the UDP packets that macOS sends
+	lists := strings.Repeat("l", depth) + strings.Repeat("e", depth)
+	id := "2:id20:" + strings.Repeat("x", 20)
+	packets := map[string]string{
+		"only lists":  lists,
+		"never ends":  strings.Repeat("l", 2*depth),
+		"stored item": "d1:rd" + id + "1:v" + lists + "e1:t1:a1:y1:re",
+		"query":       "d1:ad" + id + "1:v" + lists + "e1:q3:put1:t1:a1:y1:qe",
+	}
+	for name, p := range packets {
+		var msg krpc.Msg
+		if err := bencode.Unmarshal([]byte(p), &msg); err == nil {
+			t.Errorf("%s: decoded %d nested lists, want an error", name, depth)
+		}
+	}
+
+	ctx := testContext(t)
+	nodes := startDHT(t, 5)
+	d := DHT(nodes...).(*dhtLookup)
+	defer d.Close()
+	k := newKey(t)
+	if err := d.Publish(ctx, k, testInfo); err != nil {
+		t.Fatal(err)
+	}
+
+	_, port, err := net.SplitHostPort(d.server.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both our own node and those that it asks.
+	for _, addr := range append([]string{net.JoinHostPort("127.0.0.1", port)}, nodes...) {
+		conn, err := net.Dial("udp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		for range 20 {
+			for name, p := range packets {
+				if _, err := conn.Write([]byte(p)); err != nil {
+					t.Fatalf("%s: %v", name, err)
+				}
+			}
+		}
+	}
+
+	if got, err := d.Resolve(ctx, k.Public()); err != nil || !slices.Equal(got.Relays, testInfo.Relays) {
+		t.Fatalf("got %+v, %v", got, err)
+	}
+	if err := d.Publish(ctx, newKey(t), testInfo); err != nil {
+		t.Fatal(err)
 	}
 }
 

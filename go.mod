@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/anacrolix/dht/v2 v2.25.0
 	github.com/anacrolix/log v0.17.1-0.20251118025802-918f1157b7bb
-	github.com/anacrolix/torrent v1.61.0
+	github.com/anacrolix/torrent v1.62.0
 	github.com/coder/websocket v1.8.15
 	github.com/quic-go/quic-go v0.67.0
 	golang.org/x/net v0.65.0
